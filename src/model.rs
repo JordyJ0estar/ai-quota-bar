@@ -99,12 +99,15 @@ pub struct View {
 }
 
 impl View {
-    /// Quita las IA ocultas de una vista armada antes de cambiar los ajustes.
-    pub fn keep(&mut self, show: Show) {
+    /// Quita las IA ocultas de una vista armada antes de cambiar los ajustes. Falso si no queda ninguna visible.
+    pub fn keep(&mut self, show: Show) -> bool {
         let visible = |name: &str| if name == "Claude" { show.claude } else { show.gemini };
         // Si no queda ninguna, se deja como está hasta que llegue la vista nueva.
         if !self.providers.iter().any(|p| visible(&p.name)) {
-            return;
+            return false;
+        }
+        if self.providers.iter().all(|p| visible(&p.name)) {
+            return true;
         }
         self.providers.retain(|p| visible(&p.name));
         self.strip.retain(|s| visible(&s.name));
@@ -112,6 +115,23 @@ impl View {
             self.local.clear();
             self.context = None;
         }
+        // El texto minimizado y el de la bandeja también nombran a las IA.
+        let five: Vec<(String, Level)> = self
+            .providers
+            .iter()
+            .filter(|p| matches!(p.name.as_str(), "Claude" | "Gemini"))
+            .filter_map(|p| {
+                let r = p.rows.iter().find(|r| r.short == "5h")?;
+                Some((format!("{} {}", p.name, fmt_pct(r.pct)), r.level))
+            })
+            .collect();
+        if !five.is_empty() {
+            self.mini = five.iter().map(|(s, _)| s.as_str()).collect::<Vec<_>>().join(" · ");
+            self.mini_pct.clear();
+            self.mini_level = five.iter().map(|(_, l)| *l).max().unwrap_or(Level::None);
+            self.tray = self.mini.clone();
+        }
+        true
     }
 }
 
@@ -224,6 +244,19 @@ fn fmt_pct(pct: Option<f64>) -> String {
 
 fn est_tokens_left(used: i64, pct: f64) -> f64 {
     (used as f64 * (100.0 - pct) / pct).max(0.0)
+}
+
+fn empty_gemini_strip() -> Strip {
+    Strip {
+        name: "Gemini".to_string(),
+        time: String::new(),
+        cells: vec![StripCell {
+            label: String::new(),
+            text: "–".to_string(),
+            level: Level::None,
+            pct: None,
+        }],
+    }
 }
 
 fn provider_strip_and_mini(name: &str, rows: &[Row]) -> (Strip, Option<(String, Level)>) {
@@ -497,6 +530,17 @@ pub fn build(
     build_from_state(paths, claude, plan, gemini, consent, show)
 }
 
+/// Contexto (input + caché) de la última respuesta útil de la sesión; ignora respuestas sintéticas en 0.
+fn session_context(recs: &[Rec], sid: &str) -> Option<i64> {
+    recs.iter().rev().find_map(|r| {
+        if r.s.as_deref().unwrap_or("") != sid {
+            return None;
+        }
+        let ctx = r.u[0].saturating_add(r.u[2]).saturating_add(r.u[3]);
+        (ctx > 0).then_some(ctx)
+    })
+}
+
 fn build_from_state(
     paths: &Paths,
     claude: &mut Claude,
@@ -537,15 +581,9 @@ fn build_from_state(
     };
     let claude_today_total = days.get(&today_key).map(sum_tokens).unwrap_or(0);
 
-    // Contexto de la última respuesta de la sesión actual (input + caché).
-    let context = recs
-        .iter()
-        .rev()
-        .find(|r| r.s.as_deref().unwrap_or("") == sid)
-        .map(|r| {
-            let ctx = r.u[0].saturating_add(r.u[2]).saturating_add(r.u[3]);
-            format!("Contexto {}", fmt_tokens(ctx as f64))
-        });
+    // Contexto de la última respuesta útil de la sesión actual (input + caché > 0).
+    let context = session_context(&recs, sid)
+        .map(|ctx| format!("Contexto {}", fmt_tokens(ctx as f64)));
 
     let mut providers = Vec::new();
     let mut strip = Vec::new();
@@ -648,16 +686,7 @@ fn build_from_state(
             warn: true,
             hint: None,
         });
-        strip.push(Strip {
-            name: "Gemini".to_string(),
-            time: String::new(),
-            cells: vec![StripCell {
-                label: String::new(),
-                text: "–".to_string(),
-                level: Level::None,
-                pct: None,
-            }],
-        });
+        strip.push(empty_gemini_strip());
     }
     if show.gemini && consent.gemini {
         let gemini_recs = gemini.load_tokens(false, now);
@@ -741,6 +770,9 @@ fn build_from_state(
             if let Some(m) = mini {
                 mini_parts.push(m);
             }
+        } else if !show.claude {
+            // Única IA visible y sin límites: sin esta línea la tira quedaría en su estado de carga.
+            strip.push(empty_gemini_strip());
         }
 
         providers.push(Provider {
@@ -869,7 +901,21 @@ mod tests {
     #[test]
     fn keep_drops_hidden_ai_but_never_all() {
         let p = |n: &str| Provider {
-            name: n.to_string(), today: None, rows: Vec::new(), note: None, warn: false, hint: None,
+            name: n.to_string(),
+            today: None,
+            rows: vec![Row {
+                label: "5 horas".to_string(),
+                short: "5h",
+                pct: Some(7.0),
+                level: Level::Ok,
+                right: String::new(),
+                left: String::new(),
+                at: String::new(),
+                hint: String::new(),
+            }],
+            note: None,
+            warn: false,
+            hint: None,
         };
         let s = |n: &str| Strip { name: n.to_string(), time: String::new(), cells: Vec::new() };
         let mut v = View {
@@ -877,18 +923,20 @@ mod tests {
             local: Vec::new(),
             context: Some("Contexto 1K".to_string()),
             footer: String::new(),
-            mini: String::new(),
+            mini: "Claude 7% · Gemini 7%".to_string(),
             mini_pct: String::new(),
             mini_level: Level::None,
             tray: String::new(),
             strip: vec![s("Claude"), s("Gemini")],
         };
-        v.keep(Show { claude: false, gemini: true });
+        assert!(v.keep(Show { claude: false, gemini: true }));
+        assert_eq!(v.mini, "Gemini 7%");
+        assert_eq!(v.tray, "Gemini 7%");
         assert_eq!(v.providers.len(), 2);
         assert_eq!(v.strip[0].name, "Gemini");
         assert!(v.context.is_none());
         // Pedir solo Claude cuando la vista ya no lo tiene no la vacía.
-        v.keep(Show { claude: true, gemini: false });
+        assert!(!v.keep(Show { claude: true, gemini: false }));
         assert_eq!(v.providers.len(), 2);
     }
 
@@ -1045,6 +1093,24 @@ mod tests {
         assert_eq!(format_reset_right(80 * 60_000, true, false), "~1h 20m");
         assert_eq!(format_reset_right(6 * DAY_MS + 17 * 3_600_000, false, false), "6 d");
         assert_eq!(format_reset_right(0, false, true), "sin uso");
+    }
+
+    #[test]
+    fn session_context_skips_synthetic_zero_replies() {
+        let recs = vec![
+            Rec { t: 1, s: Some("s1".into()), k: None, u: [5_000, 100, 0, 0] },
+            Rec { t: 2, s: Some("s2".into()), k: None, u: [1_000, 200, 500, 48_500] },
+            Rec { t: 3, s: Some("s2".into()), k: None, u: [0, 0, 0, 0] },
+        ];
+        assert_eq!(session_context(&recs, "s2"), Some(50_000));
+
+        // Sesión donde todas las respuestas son sintéticas en 0: no cae a otra sesión ni muestra "Contexto 0".
+        let zero_only = vec![
+            Rec { t: 1, s: Some("s1".into()), k: None, u: [5_000, 100, 0, 0] },
+            Rec { t: 2, s: Some("s3".into()), k: None, u: [0, 50, 0, 0] },
+            Rec { t: 3, s: Some("s3".into()), k: None, u: [0, 0, 0, 0] },
+        ];
+        assert_eq!(session_context(&zero_only, "s3"), None);
     }
 
     #[test]

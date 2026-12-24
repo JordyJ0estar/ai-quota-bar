@@ -10,21 +10,23 @@ use windows_sys::Win32::Graphics::Gdi::{
     BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
 };
 use windows_sys::Win32::Graphics::GdiPlus::{
-    CombineModeReplace, FillModeAlternate, FontStyleBold, FontStyleRegular, GdipAddPathArc,
-    GdipAddPathRectangle, GdipCloneStringFormat, GdipClosePathFigure, GdipCreateBitmapFromScan0,
-    GdipCreateFont, GdipCreateFontFamilyFromName, GdipCreateLineBrushFromRect, GdipCreatePath,
-    GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteFont, GdipDeleteFontFamily,
+    CombineModeReplace, FillModeAlternate, FillModeWinding, FontStyleBold, FontStyleRegular,
+    GdipAddPathArc, GdipAddPathBezier, GdipAddPathLine, GdipAddPathRectangle,
+    GdipCloneStringFormat, GdipClosePathFigure, GdipCreateBitmapFromScan0, GdipCreateFont,
+    GdipCreateFontFamilyFromName, GdipCreateLineBrushFromRect, GdipCreatePath, GdipCreatePen1,
+    GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteFont, GdipDeleteFontFamily,
     GdipDeleteGraphics, GdipDeletePath, GdipDeletePen, GdipDeleteStringFormat, GdipDisposeImage,
     GdipDrawEllipse, GdipDrawImageRectI, GdipDrawLine, GdipDrawPath, GdipDrawString,
     GdipFillEllipse, GdipFillPath, GdipFillRectangle, GdipGetImageEncoders,
-    GdipGetImageEncodersSize, GdipGetImageGraphicsContext, GdipGraphicsClear, GdipMeasureString,
-    GdipResetClip, GdipSaveImageToFile, GdipSetClipRect, GdipSetSmoothingMode,
-    GdipSetStringFormatAlign, GdipSetStringFormatFlags, GdipSetStringFormatLineAlign,
-    GdipSetStringFormatTrimming, GdipSetTextRenderingHint, GdipStringFormatGetGenericTypographic,
+    GdipGetImageEncodersSize, GdipGetImageGraphicsContext, GdipGetPixelOffsetMode,
+    GdipGraphicsClear, GdipMeasureString, GdipResetClip, GdipSaveImageToFile, GdipSetClipRect,
+    GdipSetPixelOffsetMode, GdipSetSmoothingMode, GdipSetStringFormatAlign,
+    GdipSetStringFormatFlags, GdipSetStringFormatLineAlign, GdipSetStringFormatTrimming,
+    GdipSetTextRenderingHint, GdipStartPathFigure, GdipStringFormatGetGenericTypographic,
     GdiplusShutdown, GdiplusStartup, GdiplusStartupInput, GpBitmap, GpBrush, GpFont, GpFontFamily,
     GpGraphics, GpImage, GpLineGradient, GpPath, GpPen, GpSolidFill, GpStringFormat,
-    ImageCodecInfo, LinearGradientModeVertical, RectF, SmoothingModeAntiAlias,
-    StringAlignmentCenter, StringAlignmentFar, StringAlignmentNear,
+    ImageCodecInfo, LinearGradientModeVertical, PixelOffsetModeHighQuality, RectF,
+    SmoothingModeAntiAlias, StringAlignmentCenter, StringAlignmentFar, StringAlignmentNear,
     StringFormatFlagsMeasureTrailingSpaces, StringFormatFlagsNoClip,
     StringFormatFlagsNoFitBlackBox, StringFormatFlagsNoWrap, StringTrimmingNone,
     TextRenderingHintAntiAliasGridFit, TextRenderingHintClearTypeGridFit, UnitPixel,
@@ -136,6 +138,12 @@ impl Color {
             lerp(a.g(), b.g()),
             lerp(a.b(), b.b()),
         )
+    }
+
+    /// Verdadero si el fondo es oscuro (luminancia percibida < 50 %), para elegir tintes claros.
+    pub const fn is_dark(self) -> bool {
+        let lum = 299 * (self.r() as u32) + 587 * (self.g() as u32) + 114 * (self.b() as u32);
+        lum < 128_000
     }
 
     /// Devuelve el píxel premultiplicado para escribir directo en un DIB 32bppPARGB.
@@ -889,6 +897,155 @@ impl Drop for Canvas<'_> {
     }
 }
 
+/// Proveedor con logotipo vectorial propio (los terceros como Antigravity no tienen).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Logo {
+    Claude,
+    Gemini,
+}
+
+impl Logo {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "Claude" => Some(Self::Claude),
+            "Gemini" => Some(Self::Gemini),
+            _ => None,
+        }
+    }
+}
+
+/// Dibuja el logotipo vectorial del proveedor centrado en `rect` usando trazados GDI+ suavizados.
+pub fn draw_logo(canvas: &mut Canvas<'_>, logo: Logo, rect: Rect, dark: bool) {
+    let s = rect.w.min(rect.h);
+    if canvas.g.is_null() || s < 1.0 {
+        return;
+    }
+    let cx = rect.x + rect.w * 0.5;
+    let cy = rect.y + rect.h * 0.5;
+    let r = s * 0.48;
+
+    let mut path: *mut GpPath = ptr::null_mut();
+    let st = unsafe { GdipCreatePath(FillModeWinding, &mut path) };
+    if st != 0 || path.is_null() {
+        return;
+    }
+
+    let color = match logo {
+        Logo::Claude => {
+            build_claude_starburst(path, cx, cy, r);
+            Color::rgb(0xD9, 0x77, 0x57)
+        }
+        Logo::Gemini => {
+            build_gemini_star(path, cx, cy, r);
+            if dark {
+                Color::rgb(0x8A, 0xB4, 0xF8)
+            } else {
+                Color::rgb(0x4C, 0x8D, 0xF6)
+            }
+        }
+    };
+
+    if let Some(brush) = SolidBrush::new(color) {
+        unsafe {
+            // PixelOffsetModeHighQuality centra el trazado sin desplazamiento de medio píxel en tamaños chicos.
+            let mut prev_offset = 0i32;
+            GdipGetPixelOffsetMode(canvas.g, &mut prev_offset);
+            GdipSetPixelOffsetMode(canvas.g, PixelOffsetModeHighQuality);
+            GdipFillPath(canvas.g, brush.as_brush(), path);
+            GdipSetPixelOffsetMode(canvas.g, prev_offset);
+        }
+    }
+    unsafe {
+        GdipDeletePath(path);
+    }
+}
+
+fn build_claude_starburst(path: *mut GpPath, cx: f32, cy: f32, r: f32) {
+    // 11 rayos afilados con punta redondeada y longitudes ligeramente irregulares.
+    const RAYS: [(f32, f32); 11] = [
+        (-86.0, 0.98),
+        (-53.0, 0.85),
+        (-20.0, 1.00),
+        (13.0, 0.84),
+        (46.0, 0.96),
+        (79.0, 0.87),
+        (112.0, 0.99),
+        (144.0, 0.83),
+        (177.0, 1.00),
+        (210.0, 0.86),
+        (242.0, 0.95),
+    ];
+    const KAPPA: f32 = 0.5522848;
+    let base_hw = r * 0.086;
+    let tip_r = r * 0.065;
+
+    for (deg, len_f) in RAYS {
+        let rad = deg.to_radians();
+        let dx = rad.cos();
+        let dy = rad.sin();
+        let px = -dy;
+        let py = dx;
+
+        let len = (r * len_f - tip_r).max(tip_r);
+        let b0x = cx + px * base_hw;
+        let b0y = cy + py * base_hw;
+        let b1x = cx - px * base_hw;
+        let b1y = cy - py * base_hw;
+
+        let tcx = cx + dx * len;
+        let tcy = cy + dy * len;
+        let s0x = tcx + px * tip_r;
+        let s0y = tcy + py * tip_r;
+        let s1x = tcx - px * tip_r;
+        let s1y = tcy - py * tip_r;
+        let ax = tcx + dx * tip_r;
+        let ay = tcy + dy * tip_r;
+
+        let kr = tip_r * KAPPA;
+        unsafe {
+            GdipStartPathFigure(path);
+            GdipAddPathLine(path, b0x, b0y, s0x, s0y);
+            GdipAddPathBezier(
+                path,
+                s0x,
+                s0y,
+                s0x + dx * kr,
+                s0y + dy * kr,
+                ax + px * kr,
+                ay + py * kr,
+                ax,
+                ay,
+            );
+            GdipAddPathBezier(
+                path,
+                ax,
+                ay,
+                ax - px * kr,
+                ay - py * kr,
+                s1x + dx * kr,
+                s1y + dy * kr,
+                s1x,
+                s1y,
+            );
+            GdipAddPathLine(path, s1x, s1y, b1x, b1y);
+            GdipClosePathFigure(path);
+        }
+    }
+}
+
+fn build_gemini_star(path: *mut GpPath, cx: f32, cy: f32, r: f32) {
+    // Estrella de 4 puntas con lados cóncavos: cada cuadrante entra tangente a los ejes.
+    let k = r * 0.40;
+    unsafe {
+        GdipStartPathFigure(path);
+        GdipAddPathBezier(path, cx, cy - r, cx, cy - k, cx + k, cy, cx + r, cy);
+        GdipAddPathBezier(path, cx + r, cy, cx + k, cy, cx, cy + k, cx, cy + r);
+        GdipAddPathBezier(path, cx, cy + r, cx, cy + k, cx - k, cy, cx - r, cy);
+        GdipAddPathBezier(path, cx - r, cy, cx - k, cy, cx, cy - k, cx, cy - r);
+        GdipClosePathFigure(path);
+    }
+}
+
 // --- Envoltorios RAII internos para que ningún handle de GDI+ quede suelto ---
 
 struct SolidBrush(*mut GpSolidFill);
@@ -1279,5 +1436,24 @@ mod tests {
             c.measure("Prueba", &f_missing)
         };
         assert!(w_miss > 0.0 && h_miss > 0.0);
+    }
+
+    #[test]
+    fn vector_logos_paint_inside_bounds() {
+        let _token = Token::start().unwrap();
+        for (logo, dark) in [
+            (Logo::Claude, true),
+            (Logo::Gemini, true),
+            (Logo::Gemini, false),
+        ] {
+            let mut bmp = Bitmap::new(14, 14);
+            {
+                let mut c = bmp.canvas();
+                c.clear(Color::TRANSPARENT);
+                draw_logo(&mut c, logo, Rect::new(0.0, 0.0, 14.0, 14.0), dark);
+            }
+            let lit = bmp.pixels().iter().filter(|&&p| (p >> 24) > 0).count();
+            assert!(lit > 25 && lit < 180, "logo {:?} pintó {} píxeles", logo, lit);
+        }
     }
 }

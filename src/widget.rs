@@ -37,7 +37,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::app;
 use crate::config::Settings;
-use crate::gfx::{Align, Bitmap, Canvas, Color, Font, Rect, Weight};
+use crate::gfx::{self, Align, Bitmap, Canvas, Color, Font, Logo, Rect, Weight};
 use crate::model::{Level, Row, View};
 use crate::settings_ui;
 use crate::strip;
@@ -356,8 +356,10 @@ pub fn refilter_view() {
 }
 
 pub fn set_view(mut view: View) {
-    if !app::is_bench() {
-        view.keep(crate::show_now());
+    // Una vista atrasada sin ninguna IA visible no reemplaza a la actual.
+    let has_view = WIDGET.with(|w| w.borrow().as_ref().is_some_and(|st| st.view.is_some()));
+    if !app::is_bench() && !view.keep(crate::show_now()) && has_view {
+        return;
     }
     let tray_text = view.tray.clone();
     let bench = app::is_bench();
@@ -1151,7 +1153,11 @@ fn layout_and_draw(
     };
     let icons_w = icons.len() as f32 * icon_w;
 
-    // Modo minimizado: una línea con `mini` en el color de su nivel, más los íconos.
+    let logo_sz = (13.0 * scale).round();
+    let logo_gap = (6.0 * scale).round();
+    let dark_bg = look.bg.is_dark();
+
+    // Modo minimizado: una línea con logos por proveedor y su valor, más los íconos.
     if mini {
         let (mini_text, mini_color) = match view {
             Some(v) => {
@@ -1164,7 +1170,19 @@ fn layout_and_draw(
             }
             None => ("Claude …".to_string(), look.fg),
         };
-        let mini_w = mc.measure(&mini_text, &fonts.fb).0;
+        let parts = parse_mini_parts(&mini_text);
+        let sep_w = mc.measure(" · ", &fonts.fb).0;
+        let mini_logo_gap = (5.0 * scale).round();
+        let mut mini_w = 0.0f32;
+        for (i, (logo, txt)) in parts.iter().enumerate() {
+            if i > 0 {
+                mini_w += sep_w;
+            }
+            if logo.is_some() {
+                mini_w += logo_sz + mini_logo_gap;
+            }
+            mini_w += mc.measure(txt, &fonts.fb).0;
+        }
         let top_pad = (8.0 * scale).round();
         let width = (pad + mini_w + col_gap + icons_w + pad).ceil();
         let height = (top_pad + header_h + top_pad).ceil();
@@ -1182,14 +1200,35 @@ fn layout_and_draw(
             hits,
         );
         if let Some(c) = target.as_deref_mut() {
-            c.text(
-                &mini_text,
-                &fonts.fb,
-                mini_color,
-                Rect::new(pad, top_pad, mini_w + 2.0, header_h),
-                Align::Near,
-                Align::Center,
-            );
+            let mut x = pad;
+            let ly = top_pad + ((header_h - logo_sz) / 2.0).round();
+            for (i, (logo, txt)) in parts.iter().enumerate() {
+                if i > 0 {
+                    c.text(
+                        " · ",
+                        &fonts.fb,
+                        look.dim,
+                        Rect::new(x, top_pad, sep_w + 1.0, header_h),
+                        Align::Near,
+                        Align::Center,
+                    );
+                    x += sep_w;
+                }
+                if let Some(l) = logo {
+                    gfx::draw_logo(c, *l, Rect::new(x, ly, logo_sz, logo_sz), dark_bg);
+                    x += logo_sz + mini_logo_gap;
+                }
+                let tw = mc.measure(txt, &fonts.fb).0;
+                c.text(
+                    txt,
+                    &fonts.fb,
+                    mini_color,
+                    Rect::new(x, top_pad, tw + 2.0, header_h),
+                    Align::Near,
+                    Align::Center,
+                );
+                x += tw;
+            }
         }
         return (width as i32, height as i32);
     }
@@ -1280,6 +1319,11 @@ fn layout_and_draw(
 
     let mut hdr_min_w = 0.0f32;
     for (i, prov) in v.providers.iter().enumerate() {
+        let logo_part = if Logo::from_name(&prov.name).is_some() {
+            logo_sz + logo_gap
+        } else {
+            0.0
+        };
         let name_w = mc.measure(&prov.name, &fonts.fb).0;
         let today_w = prov
             .today
@@ -1291,7 +1335,7 @@ fn layout_and_draw(
             today_w
         };
         let sep = if right_part > 0.0 { col_gap } else { 0.0 };
-        hdr_min_w = hdr_min_w.max(pad + name_w + sep + right_part + pad);
+        hdr_min_w = hdr_min_w.max(pad + logo_part + name_w + sep + right_part + pad);
     }
 
     let ctx_w = v
@@ -1370,11 +1414,18 @@ fn layout_and_draw(
 
         if let Some(c) = target.as_deref_mut() {
             let name_w = mc.measure(&prov.name, &fonts.fb).0;
+            let name_x = if let Some(logo) = Logo::from_name(&prov.name) {
+                let ly = y + ((header_h - logo_sz) / 2.0).round();
+                gfx::draw_logo(c, logo, Rect::new(pad, ly, logo_sz, logo_sz), dark_bg);
+                pad + logo_sz + logo_gap
+            } else {
+                pad
+            };
             c.text(
                 &prov.name,
                 &fonts.fb,
                 look.fg,
-                Rect::new(pad, y, name_w + 2.0, header_h),
+                Rect::new(name_x, y, name_w + 2.0, header_h),
                 Align::Near,
                 Align::Center,
             );
@@ -1631,6 +1682,21 @@ fn draw_icons(
             );
         }
     }
+}
+
+/// Separa la línea mini ("Claude 59% · Gemini 7%") en partes con logo cuando empieza por un proveedor conocido.
+fn parse_mini_parts(text: &str) -> Vec<(Option<Logo>, &str)> {
+    text.split(" · ")
+        .map(|seg| {
+            if let Some(rest) = seg.strip_prefix("Claude ") {
+                (Some(Logo::Claude), rest)
+            } else if let Some(rest) = seg.strip_prefix("Gemini ") {
+                (Some(Logo::Gemini), rest)
+            } else {
+                (None, seg)
+            }
+        })
+        .collect()
 }
 
 fn fmt_pct(pct: Option<f64>) -> String {
@@ -2194,5 +2260,12 @@ mod tests {
         assert!(w_np > 150 && h_np > 80);
         // 4 íconos + 1 cabecera + 3 líneas locales = 8 zonas activas.
         assert_eq!(hits.len(), 8);
+    }
+
+    #[test]
+    fn mini_parts_split_known_names() {
+        let p = parse_mini_parts("Claude 59% · Gemini –");
+        assert_eq!(p, vec![(Some(Logo::Claude), "59%"), (Some(Logo::Gemini), "–")]);
+        assert_eq!(parse_mini_parts("Hoy 1.2M"), vec![(None, "Hoy 1.2M")]);
     }
 }

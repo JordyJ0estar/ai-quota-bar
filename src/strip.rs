@@ -36,7 +36,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::app;
-use crate::gfx::{Align, Bitmap, Canvas, Color, Font, Rect, Weight};
+use crate::gfx::{self, Align, Bitmap, Canvas, Color, Font, Logo, Rect, Weight};
 use crate::model::{Level, Strip, View};
 use crate::util::wide_str;
 
@@ -739,12 +739,12 @@ fn layout_and_draw(
         return (w.ceil() as i32, h.ceil() as i32);
     }
 
-    // Barra horizontal: antes de los primeros datos muestra "Claude …".
+    // Barra horizontal: antes de los primeros datos muestra el logo de Claude y "…".
+    let logo_sz = (14.0 * scale).round();
     if rows.is_empty() {
-        let name_w = mc.measure("Claude", &f).0;
         let dots_w = mc.measure("…", &fb).0;
         let sp = (4.0 * scale).round();
-        let w = (pad + name_w + sp + dots_w + pad).ceil();
+        let w = (pad + logo_sz + sp + dots_w + pad).ceil();
         let h = bar_h.max(row_h + (8.0 * scale).round()).ceil();
         if let Some(c) = target.as_deref_mut() {
             if hovered {
@@ -757,19 +757,13 @@ fn layout_and_draw(
                 );
             }
             let y = ((h - row_h) / 2.0).round();
-            c.text(
-                "Claude",
-                &f,
-                dim,
-                Rect::new(pad, y, name_w, row_h),
-                Align::Near,
-                Align::Center,
-            );
+            let ly = y + ((row_h - logo_sz) / 2.0).round();
+            gfx::draw_logo(c, Logo::Claude, Rect::new(pad, ly, logo_sz, logo_sz), dark);
             c.text(
                 "…",
                 &fb,
                 fg,
-                Rect::new(pad + name_w + sp, y, dots_w, row_h),
+                Rect::new(pad + logo_sz + sp, y, dots_w, row_h),
                 Align::Near,
                 Align::Center,
             );
@@ -794,7 +788,12 @@ fn layout_and_draw(
     let mut time_w = 0.0f32;
     let mut max_cells = 0usize;
     for r in rows {
-        name_w = name_w.max(mc.measure(&r.name, &f).0);
+        let nw = if Logo::from_name(&r.name).is_some() {
+            logo_sz
+        } else {
+            mc.measure(&r.name, &f).0
+        };
+        name_w = name_w.max(nw);
         if !r.time.is_empty() {
             time_w = time_w.max(mc.measure(&r.time, &f).0);
         }
@@ -834,14 +833,20 @@ fn layout_and_draw(
         for (i, r) in rows.iter().enumerate() {
             let y = top + i as f32 * row_h;
             let mut x = pad;
-            c.text(
-                &r.name,
-                &f,
-                dim,
-                Rect::new(x, y, name_w, row_h),
-                Align::Near,
-                Align::Center,
-            );
+            if let Some(logo) = Logo::from_name(&r.name) {
+                let lx = x + ((name_w - logo_sz) / 2.0).round();
+                let ly = y + ((row_h - logo_sz) / 2.0).round();
+                gfx::draw_logo(c, logo, Rect::new(lx, ly, logo_sz, logo_sz), dark);
+            } else {
+                c.text(
+                    &r.name,
+                    &f,
+                    dim,
+                    Rect::new(x, y, name_w, row_h),
+                    Align::Near,
+                    Align::Center,
+                );
+            }
             x += name_w;
             if time_w > 0.0 {
                 x += name_gap;
