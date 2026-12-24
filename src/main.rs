@@ -282,7 +282,7 @@ fn main() {
             let mut c = Claude::new(&paths);
             let mut p = Plan::new(&paths);
             let mut g = Gemini::new(&paths);
-            model::build(&paths, &mut c, &mut p, &mut g, &consent, false)
+            model::build_cached(&paths, &mut c, &mut p, &mut g, &consent)
         } else {
             demo_view()
         };

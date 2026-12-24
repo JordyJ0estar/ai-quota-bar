@@ -18,7 +18,8 @@ use crate::util::{now_ms, parse_iso_ms, write_atomic, Rec};
 const EVERY_MS: i64 = 5 * 60_000;
 const FAIL_WAIT_MS: i64 = 10 * 60_000;
 const FRESH_COOLDOWN_MS: i64 = 30_000;
-const AGY_TIMEOUT: Duration = Duration::from_secs(20);
+// agy suele tardar 4 s, pero se midieron 15 s: corre en segundo plano, así que se le da margen.
+const AGY_TIMEOUT: Duration = Duration::from_secs(45);
 const MAX_AGY_STDOUT: usize = 2 * 1024 * 1024;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const RECENT_DAYS_MS: i64 = 8 * 86_400_000;
