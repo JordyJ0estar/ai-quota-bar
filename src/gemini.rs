@@ -272,6 +272,10 @@ impl Gemini {
     }
 
     fn save_cache(&self) {
+        // Tras revocar, la consulta en vuelo no debe recrear la caché borrada.
+        if crate::is_revoked() {
+            return;
+        }
         let cache = GeminiCache {
             at: self.fetched_at,
             limits: self.limits.clone(),

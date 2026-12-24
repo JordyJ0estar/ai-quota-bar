@@ -30,7 +30,12 @@ pub struct Row {
     pub short: &'static str,
     pub pct: Option<f64>,
     pub level: Level,
+    /// Tiempo restante ("4h 28m", "7 d"); vacío no aplica.
     pub right: String,
+    /// Tokens que quedan estimados ("quedan ~73M"); vacío si no se puede estimar.
+    pub left: String,
+    /// Hora de reinicio ("07:00" hoy, "mié 19:25" otro día); vacío si se desconoce.
+    pub at: String,
     pub hint: String,
 }
 
@@ -56,10 +61,28 @@ pub struct LocalRow {
     pub hint: String,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct StripCell {
+    pub label: String,
+    pub text: String,
+    pub level: Level,
+    /// Porcentaje para la mini barra; None en totales de tokens o "–".
+    pub pct: Option<f64>,
+}
+
+/// Qué IA se consulta y se muestra; una oculta no se pide ni aparece en ningún lado.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Show {
+    pub claude: bool,
+    pub gemini: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct Strip {
     pub name: String,
-    pub cells: Vec<(String, String, Level)>,
+    /// Tiempo hasta el reinicio de la ventana de 5 h; vacío si no hay.
+    pub time: String,
+    pub cells: Vec<StripCell>,
 }
 
 #[derive(Clone, Debug)]
@@ -189,15 +212,23 @@ fn est_tokens_left(used: i64, pct: f64) -> f64 {
 fn provider_strip_and_mini(name: &str, rows: &[Row]) -> (Strip, Option<(String, Level)>) {
     let cells = rows
         .iter()
-        .map(|row| (row.short.to_string(), fmt_pct(row.pct), row.level))
+        .map(|row| StripCell {
+            label: row.short.to_string(),
+            text: fmt_pct(row.pct),
+            level: row.level,
+            pct: row.pct,
+        })
         .collect();
-    let mini = rows
-        .iter()
-        .find(|r| r.short == "5h")
-        .map(|r| (format!("{} {}", name, fmt_pct(r.pct)), r.level));
+    let five = rows.iter().find(|r| r.short == "5h");
+    let time = five
+        .filter(|r| r.right != "sin uso")
+        .map(|r| r.right.clone())
+        .unwrap_or_default();
+    let mini = five.map(|r| (format!("{} {}", name, fmt_pct(r.pct)), r.level));
     (
         Strip {
             name: name.to_string(),
+            time,
             cells,
         },
         mini,
@@ -212,10 +243,29 @@ fn format_reset_right(left_ms: i64, estimated: bool, idle: bool) -> String {
     let tilde = if estimated { "~" } else { "" };
     if left < DAY_MS {
         let mins = left / 60_000;
-        format!("en {}{}h {:02}m", tilde, mins / 60, mins % 60)
+        format!("{}{}h {:02}m", tilde, mins / 60, mins % 60)
     } else {
-        let days = ((left as f64) / (DAY_MS as f64)).round().max(1.0) as i64;
-        format!("en {}{} d", tilde, days)
+        // Días redondeados hacia abajo: 6 d 17 h se muestra como "6 d".
+        format!("{}{} d", tilde, left / DAY_MS)
+    }
+}
+
+/// Hora de reinicio: "07:00" si cae hoy, con día de la semana si no.
+fn clock_at(tz: &LocalTz, reset: i64, now: i64) -> String {
+    let local = tz.utc_ms_to_local(reset);
+    if local.day_key() == tz.utc_ms_to_local(now).day_key() {
+        format!("{:02}:{:02}", local.hour, local.minute)
+    } else {
+        local.ddd_hhmm()
+    }
+}
+
+/// "quedan ~X" con los tokens estimados; vacío si no hay uso o porcentaje para estimar.
+fn quedan_text(used: i64, pct: f64) -> String {
+    if pct > 0.0 && used > 0 {
+        format!("quedan ~{}", fmt_tokens(est_tokens_left(used, pct)))
+    } else {
+        String::new()
     }
 }
 
@@ -299,6 +349,8 @@ fn build_claude_row(
             pct: Some(raw_pct),
             level: limit_level(raw_pct),
             right: "sin uso".to_string(),
+            left: String::new(),
+            at: String::new(),
             hint: "Sin uso en la ventana".to_string(),
         });
     };
@@ -309,14 +361,14 @@ fn build_claude_row(
         sum_in_range(recs, reset - dur_ms, now)
     };
     let right = format_reset_right(reset - now, estimated, idle);
+    let at = if idle { String::new() } else { clock_at(tz, reset, now) };
     if estimated {
         // El porcentaje cacheado pertenece a la ventana anterior ya vencida.
         let hint = if idle {
             "Sin uso en la ventana".to_string()
         } else {
             format!(
-                "reinicio estimado con tus registros · Reinicia {} · usados en este PC {}",
-                tz.utc_ms_to_local(reset).ddd_hhmm(),
+                "reinicio estimado con tus registros · usados en este PC {}",
                 fmt_tokens(used as f64)
             )
         };
@@ -326,27 +378,20 @@ fn build_claude_row(
             pct: None,
             level: Level::None,
             right,
+            left: String::new(),
+            at,
             hint,
         });
     }
-    let quedan = if raw_pct > 0.0 && used > 0 {
-        format!("~{}", fmt_tokens(est_tokens_left(used, raw_pct)))
-    } else {
-        "-".to_string()
-    };
-    let hint = format!(
-        "Reinicia {} · usados en este PC {} · quedan {}",
-        tz.utc_ms_to_local(reset).ddd_hhmm(),
-        fmt_tokens(used as f64),
-        quedan
-    );
     Some(Row {
         label: label.to_string(),
         short,
         pct: Some(raw_pct),
         level: limit_level(raw_pct),
         right,
-        hint,
+        left: quedan_text(used, raw_pct),
+        at,
+        hint: format!("usados en este PC {}", fmt_tokens(used as f64)),
     })
 }
 
@@ -362,30 +407,29 @@ fn build_gemini_row(
     let eff = bucket.effective(now);
     let pct = eff.used_pct;
     let level = limit_level(pct);
-    let (right, hint) = match eff.reset_at {
+    let (right, at, left, hint) = match eff.reset_at {
         Some(r) => {
             let right = format_reset_right(r - now, false, false);
-            let reset_str = tz.utc_ms_to_local(r).ddd_hhmm();
-            let hint = match recs {
+            let at = clock_at(tz, r, now);
+            match recs {
                 Some(list) => {
                     let used = sum_in_range(list, r - dur_ms, now);
-                    let quedan = if pct > 0.0 && used > 0 {
-                        format!(" · quedan ~{}", fmt_tokens(est_tokens_left(used, pct)))
-                    } else {
-                        String::new()
-                    };
-                    format!(
-                        "Reinicia {} · usados en este PC {}{}",
-                        reset_str,
-                        fmt_tokens(used as f64),
-                        quedan
+                    (
+                        right,
+                        at,
+                        quedan_text(used, pct),
+                        format!("usados en este PC {}", fmt_tokens(used as f64)),
                     )
                 }
-                None => format!("Reinicia {}", reset_str),
-            };
-            (right, hint)
+                None => (right, at, String::new(), String::new()),
+            }
         }
-        None => ("sin uso".to_string(), "Sin uso en la ventana".to_string()),
+        None => (
+            "sin uso".to_string(),
+            String::new(),
+            String::new(),
+            "Sin uso en la ventana".to_string(),
+        ),
     };
     Row {
         label: label.to_string(),
@@ -393,6 +437,8 @@ fn build_gemini_row(
         pct: Some(pct),
         level,
         right,
+        left,
+        at,
         hint,
     }
 }
@@ -404,14 +450,15 @@ pub fn build_cached(
     plan: &mut Plan,
     gemini: &mut Gemini,
     consent: &Consent,
+    show: Show,
 ) -> View {
-    if consent.plan {
+    if consent.plan && show.claude {
         plan.load_cached(consent.account);
     }
-    if consent.gemini {
+    if consent.gemini && show.gemini {
         gemini.load_cached();
     }
-    build_from_state(paths, claude, plan, gemini, consent)
+    build_from_state(paths, claude, plan, gemini, consent, show)
 }
 
 /// Arma la vista completa del widget a partir de los estados de Claude, Plan y Gemini.
@@ -421,15 +468,16 @@ pub fn build(
     plan: &mut Plan,
     gemini: &mut Gemini,
     consent: &Consent,
+    show: Show,
     fresh: bool,
 ) -> View {
-    if consent.plan {
+    if consent.plan && show.claude {
         plan.fetch(fresh, consent.account);
     }
-    if consent.gemini {
+    if consent.gemini && show.gemini {
         gemini.fetch_limits(fresh);
     }
-    build_from_state(paths, claude, plan, gemini, consent)
+    build_from_state(paths, claude, plan, gemini, consent, show)
 }
 
 fn build_from_state(
@@ -438,6 +486,7 @@ fn build_from_state(
     plan: &Plan,
     gemini: &mut Gemini,
     consent: &Consent,
+    show: Show,
 ) -> View {
 
     // Se toma `now` tras red y `agy` para que edades, ventanas y hora de actualización sean consistentes.
@@ -447,7 +496,8 @@ fn build_from_state(
     let today_key = local_now.day_key();
     let week_key = local_now.week_key();
 
-    let recs = claude.load_records();
+    // Sin Claude visible no se leen sus registros locales.
+    let recs = if show.claude { claude.load_records() } else { Vec::new() };
     let sid = recs
         .last()
         .and_then(|r| r.s.as_deref())
@@ -463,7 +513,11 @@ fn build_from_state(
         add_to_map(&mut sessions, r.s.clone().unwrap_or_default(), &r.u);
     }
 
-    let local_rows = build_local_rows(&sessions, &days, &weeks, sid, &today_key, &week_key);
+    let local_rows = if show.claude {
+        build_local_rows(&sessions, &days, &weeks, sid, &today_key, &week_key)
+    } else {
+        Vec::new()
+    };
     let claude_today_total = days.get(&today_key).map(sum_tokens).unwrap_or(0);
 
     // Contexto de la última respuesta de la sesión actual (input + caché).
@@ -486,7 +540,7 @@ fn build_from_state(
     let mut claude_warn = false;
     let mut email: Option<String> = None;
 
-    if consent.plan {
+    if show.claude && consent.plan {
         match plan.usage() {
             None => {
                 claude_note = Some(format!(
@@ -523,45 +577,72 @@ fn build_from_state(
             }
         }
     }
-    if consent.account && email.is_none() {
+    if show.claude && consent.account && email.is_none() {
         email = read_claude_account_email(paths);
     }
 
-    if !claude_rows.is_empty() {
+    // Claude oculto: ni tira, ni tarjeta, ni mini.
+    if show.claude && !claude_rows.is_empty() {
         let (st, mini) = provider_strip_and_mini("Claude", &claude_rows);
         strip.push(st);
         if let Some(m) = mini {
             mini_parts.push(m);
         }
-    } else {
+    } else if show.claude {
         strip.push(Strip {
             name: "Claude".to_string(),
+            time: String::new(),
             cells: vec![
-                (
-                    "Hoy".to_string(),
-                    local_rows[1].total.clone(),
-                    local_rows[1].level,
-                ),
-                (
-                    "Sem".to_string(),
-                    local_rows[2].total.clone(),
-                    local_rows[2].level,
-                ),
+                StripCell {
+                    label: "Hoy".to_string(),
+                    text: local_rows[1].total.clone(),
+                    level: local_rows[1].level,
+                    pct: None,
+                },
+                StripCell {
+                    label: "Sem".to_string(),
+                    text: local_rows[2].total.clone(),
+                    level: local_rows[2].level,
+                    pct: None,
+                },
             ],
         });
     }
 
-    providers.push(Provider {
-        name: "Claude".to_string(),
-        today: Some(format!("hoy {}", fmt_tokens(claude_today_total as f64))),
-        rows: claude_rows,
-        note: claude_note,
-        warn: claude_warn,
-        hint: email,
-    });
+    if show.claude {
+        providers.push(Provider {
+            name: "Claude".to_string(),
+            today: Some(format!("hoy {}", fmt_tokens(claude_today_total as f64))),
+            rows: claude_rows,
+            note: claude_note,
+            warn: claude_warn,
+            hint: email,
+        });
+    }
 
     // --- Proveedores Gemini y Claude y GPT (Antigravity) ---
-    if consent.gemini {
+    if show.gemini && !consent.gemini {
+        // Sin permiso no hay consulta: la tarjeta lo explica y la tira muestra "Gemini –".
+        providers.push(Provider {
+            name: "Gemini".to_string(),
+            today: None,
+            rows: Vec::new(),
+            note: Some("Gemini necesita permiso: Ajustes › Permisos".to_string()),
+            warn: true,
+            hint: None,
+        });
+        strip.push(Strip {
+            name: "Gemini".to_string(),
+            time: String::new(),
+            cells: vec![StripCell {
+                label: String::new(),
+                text: "–".to_string(),
+                level: Level::None,
+                pct: None,
+            }],
+        });
+    }
+    if show.gemini && consent.gemini {
         let gemini_recs = gemini.load_tokens(false, now);
         let gemini_today = gemini_recs.as_ref().map(|list| {
             let mut sum = 0i64;
@@ -680,7 +761,7 @@ fn build_from_state(
             .max()
             .unwrap_or(Level::None);
         (text.clone(), String::new(), worst, text)
-    } else {
+    } else if show.claude {
         let m = format!("Hoy {}", local_rows[1].total);
         let t = if local_rows[1].pct == "-" {
             m.clone()
@@ -688,6 +769,8 @@ fn build_from_state(
             format!("Hoy {} · {} vs prom", local_rows[1].total, local_rows[1].pct)
         };
         (m, local_rows[1].pct.clone(), local_rows[1].level, t)
+    } else {
+        ("Gemini –".to_string(), String::new(), Level::None, "Gemini –".to_string())
     };
 
     View {
@@ -841,11 +924,21 @@ mod tests {
             .unwrap();
         assert!(row.pct.is_none());
         assert_eq!(row.level, Level::None);
-        assert_eq!(row.right, "en ~1h 20m");
+        assert_eq!(row.right, "~1h 20m");
+        assert!(row.left.is_empty());
         assert!(!row.hint.contains("quedan"));
 
         let (st, mini) = provider_strip_and_mini("Claude", &[row]);
-        assert_eq!(st.cells[0], ("5h".to_string(), "–".to_string(), Level::None));
+        assert_eq!(
+            st.cells[0],
+            StripCell {
+                label: "5h".to_string(),
+                text: "–".to_string(),
+                level: Level::None,
+                pct: None,
+            }
+        );
+        assert_eq!(st.time, "~1h 20m");
         assert_eq!(mini, Some(("Claude –".to_string(), Level::None)));
 
         // Ventana vencida sin uso posterior -> "sin uso" y sin porcentaje
@@ -865,11 +958,22 @@ mod tests {
             short: "Sem",
             pct: Some(40.0),
             level: Level::Ok,
-            right: "en 3 d".to_string(),
+            right: "3 d".to_string(),
+            left: String::new(),
+            at: String::new(),
             hint: String::new(),
         }];
         let (st, mini) = provider_strip_and_mini("Claude", &sem_only);
-        assert_eq!(st.cells, vec![("Sem".to_string(), "40%".to_string(), Level::Ok)]);
+        assert_eq!(
+            st.cells,
+            vec![StripCell {
+                label: "Sem".to_string(),
+                text: "40%".to_string(),
+                level: Level::Ok,
+                pct: Some(40.0),
+            }]
+        );
+        assert!(st.time.is_empty());
         assert!(mini.is_none());
 
         let both = vec![
@@ -879,14 +983,32 @@ mod tests {
                 short: "5h",
                 pct: Some(15.0),
                 level: Level::Ok,
-                right: "en 2h 00m".to_string(),
+                right: "2h 00m".to_string(),
+                left: String::new(),
+                at: String::new(),
                 hint: String::new(),
             },
         ];
         let (st2, mini2) = provider_strip_and_mini("Gemini", &both);
-        assert_eq!(st2.cells[0].0, "Sem");
-        assert_eq!(st2.cells[1].0, "5h");
+        assert_eq!(st2.cells[0].label, "Sem");
+        assert_eq!(st2.cells[1].label, "5h");
+        assert_eq!(st2.time, "2h 00m");
         assert_eq!(mini2, Some(("Gemini 15%".to_string(), Level::Ok)));
+    }
+
+    #[test]
+    fn reset_text_rounds_days_down_and_drops_prefix() {
+        assert_eq!(format_reset_right(4 * 3_600_000 + 28 * 60_000, false, false), "4h 28m");
+        assert_eq!(format_reset_right(80 * 60_000, true, false), "~1h 20m");
+        assert_eq!(format_reset_right(6 * DAY_MS + 17 * 3_600_000, false, false), "6 d");
+        assert_eq!(format_reset_right(0, false, true), "sin uso");
+    }
+
+    #[test]
+    fn quedan_only_when_estimable() {
+        assert_eq!(quedan_text(0, 50.0), "");
+        assert_eq!(quedan_text(100, 0.0), "");
+        assert!(quedan_text(100, 50.0).starts_with("quedan ~"));
     }
 
     // Datos reales de este equipo (red y agy incluidos): cargo test --release vista_real -- --ignored --nocapture
@@ -896,6 +1018,7 @@ mod tests {
         let paths = Paths::resolve();
         let consent = Consent::load(&paths);
         let (mut c, mut p, mut g) = (Claude::new(&paths), Plan::new(&paths), Gemini::new(&paths));
-        println!("{:#?}", build(&paths, &mut c, &mut p, &mut g, &consent, false));
+        let show = Show { claude: true, gemini: true };
+        println!("{:#?}", build(&paths, &mut c, &mut p, &mut g, &consent, show, false));
     }
 }

@@ -71,18 +71,24 @@ use claude::Claude;
 use config::{Consent, Paths, Settings, Startup};
 use gemini::Gemini;
 use gfx::Color;
-use model::{Level, LocalRow, Provider, Row, Strip, View};
+use model::{Level, LocalRow, Provider, Row, Show, Strip, StripCell, View};
 use plan::Plan;
 use tray::APP_NAME;
 use util::wide_str;
 
 enum WorkerCmd {
-    Initial(Consent),
-    Refresh { consent: Consent, fresh: bool },
+    Initial(Consent, Show),
+    Refresh {
+        consent: Consent,
+        show: Show,
+        fresh: bool,
+    },
     Shutdown,
 }
 
+// REVOKED lo pone solo app::revoke (no se guardan ajustes); STOPPED, el cierre normal del hilo de trabajo.
 static REVOKED: AtomicBool = AtomicBool::new(false);
+static STOPPED: AtomicBool = AtomicBool::new(false);
 
 struct BenchCtx {
     started: Instant,
@@ -97,6 +103,15 @@ thread_local! {
     static BENCH_CTX: RefCell<Option<BenchCtx>> = const { RefCell::new(None) };
 }
 
+/// IA visibles según los ajustes actuales (el hilo de trabajo no lee la configuración).
+fn show_now() -> Show {
+    let s = app::settings();
+    Show {
+        claude: s.show_claude,
+        gemini: s.show_gemini,
+    }
+}
+
 /// Pide al hilo de trabajo que reconstruya la vista (sin bloquear la interfaz).
 pub(crate) fn request_refresh(fresh: bool) {
     if REVOKED.load(Ordering::Relaxed) || app::is_bench() {
@@ -106,24 +121,55 @@ pub(crate) fn request_refresh(fresh: bool) {
     if !consent.usage {
         return;
     }
+    let show = show_now();
     WORKER_TX.with(|tx| {
         if let Some(ref s) = *tx.borrow() {
-            let _ = s.send(WorkerCmd::Refresh { consent, fresh });
+            let _ = s.send(WorkerCmd::Refresh {
+                consent,
+                show,
+                fresh,
+            });
+        }
+    });
+}
+
+/// Tras cambiar qué IA se ve: primero la vista de cachés (inmediata) y luego la consulta completa.
+pub(crate) fn request_reload() {
+    if REVOKED.load(Ordering::Relaxed) || app::is_bench() {
+        return;
+    }
+    let consent = app::consent();
+    if !consent.usage {
+        return;
+    }
+    let show = show_now();
+    WORKER_TX.with(|tx| {
+        if let Some(ref s) = *tx.borrow() {
+            let _ = s.send(WorkerCmd::Initial(consent, show));
         }
     });
 }
 
 /// Detiene el hilo de trabajo para que no lea ni escriba cachés tras revocar o al cerrar.
 pub(crate) fn stop_worker() {
-    REVOKED.store(true, Ordering::Relaxed);
+    STOPPED.store(true, Ordering::Relaxed);
     let tx = WORKER_TX.with(|t| t.borrow_mut().take());
     if let Some(s) = tx {
         let _ = s.send(WorkerCmd::Shutdown);
     }
 }
 
+pub(crate) fn mark_revoked() {
+    REVOKED.store(true, Ordering::Relaxed);
+}
+
 pub(crate) fn is_revoked() -> bool {
     REVOKED.load(Ordering::Relaxed)
+}
+
+/// Verdadero mientras el hilo de trabajo no debe leer ni escribir cachés.
+fn worker_off() -> bool {
+    REVOKED.load(Ordering::Relaxed) || STOPPED.load(Ordering::Relaxed)
 }
 
 struct OwnedHandle(HANDLE);
@@ -282,7 +328,7 @@ fn main() {
             let mut c = Claude::new(&paths);
             let mut p = Plan::new(&paths);
             let mut g = Gemini::new(&paths);
-            model::build_cached(&paths, &mut c, &mut p, &mut g, &consent)
+            model::build_cached(&paths, &mut c, &mut p, &mut g, &consent, show_now())
         } else {
             demo_view()
         };
@@ -312,7 +358,7 @@ fn main() {
     }
 
     // Hilo único dueño de Claude, Plan y Gemini: la interfaz nunca se bloquea en disco, red ni `agy`.
-    start_worker(hwnd as isize, consent);
+    start_worker(hwnd as isize, consent, show_now());
     run_message_loop(wake.0);
 
     stop_worker();
@@ -337,9 +383,9 @@ fn ask_consent(notice: &str, optional: bool) -> bool {
     }
 }
 
-fn start_worker(hwnd_raw: isize, initial_consent: Consent) {
+fn start_worker(hwnd_raw: isize, initial_consent: Consent, initial_show: Show) {
     let (tx, rx) = mpsc::channel::<WorkerCmd>();
-    let _ = tx.send(WorkerCmd::Initial(initial_consent));
+    let _ = tx.send(WorkerCmd::Initial(initial_consent, initial_show));
     WORKER_TX.with(|slot| *slot.borrow_mut() = Some(tx));
 
     let _ = thread::Builder::new()
@@ -355,42 +401,54 @@ fn start_worker(hwnd_raw: isize, initial_consent: Consent) {
                 while let Ok(next) = rx.try_recv() {
                     match next {
                         WorkerCmd::Shutdown => return,
-                        WorkerCmd::Initial(c) => cmd = WorkerCmd::Initial(c),
-                        WorkerCmd::Refresh { consent, fresh } => {
+                        WorkerCmd::Initial(c, show) => cmd = WorkerCmd::Initial(c, show),
+                        WorkerCmd::Refresh {
+                            consent,
+                            show,
+                            fresh,
+                        } => {
                             let prev_fresh = matches!(cmd, WorkerCmd::Refresh { fresh: true, .. });
                             cmd = WorkerCmd::Refresh {
                                 consent,
+                                show,
                                 fresh: fresh || prev_fresh,
                             };
                         }
                     }
                 }
-                if REVOKED.load(Ordering::Relaxed) {
+                if worker_off() {
                     return;
                 }
                 match cmd {
                     WorkerCmd::Shutdown => return,
-                    WorkerCmd::Initial(consent) => {
+                    WorkerCmd::Initial(consent, show) => {
                         if !consent.usage {
                             continue;
                         }
                         // Primera vista solo desde cachés locales, luego la consulta completa.
-                        let cached =
-                            model::build_cached(&paths, &mut claude, &mut plan, &mut gemini, &consent);
+                        let cached = model::build_cached(
+                            &paths, &mut claude, &mut plan, &mut gemini, &consent, show,
+                        );
                         post_view(hwnd_raw, cached);
-                        if REVOKED.load(Ordering::Relaxed) {
+                        if worker_off() {
                             return;
                         }
-                        let full =
-                            model::build(&paths, &mut claude, &mut plan, &mut gemini, &consent, false);
+                        let full = model::build(
+                            &paths, &mut claude, &mut plan, &mut gemini, &consent, show, false,
+                        );
                         post_view(hwnd_raw, full);
                     }
-                    WorkerCmd::Refresh { consent, fresh } => {
+                    WorkerCmd::Refresh {
+                        consent,
+                        show,
+                        fresh,
+                    } => {
                         if !consent.usage {
                             continue;
                         }
-                        let view =
-                            model::build(&paths, &mut claude, &mut plan, &mut gemini, &consent, fresh);
+                        let view = model::build(
+                            &paths, &mut claude, &mut plan, &mut gemini, &consent, show, fresh,
+                        );
                         post_view(hwnd_raw, view);
                     }
                 }
@@ -457,7 +515,7 @@ fn run_bench() {
         last_view = if ctx.demo || !consent.usage {
             demo_view()
         } else {
-            model::build(&paths, &mut claude, &mut plan, &mut gemini, &consent, false)
+            model::build(&paths, &mut claude, &mut plan, &mut gemini, &consent, show_now(), false)
         };
         widget::set_view(last_view.clone());
         widget::force_paint();
@@ -636,17 +694,20 @@ fn demo_view() -> View {
                     short: "5h",
                     pct: Some(59.0),
                     level: Level::Ok,
-                    right: "en 0h 26m".to_string(),
-                    hint: "Reinicia jue 02:33 · usados en este PC 12.4M · quedan ~8.6M".to_string(),
+                    right: "0h 26m".to_string(),
+                    left: "quedan ~8.6M".to_string(),
+                    at: "jue 02:33".to_string(),
+                    hint: "usados en este PC 12.4M".to_string(),
                 },
                 Row {
                     label: "Semana".to_string(),
                     short: "Sem",
                     pct: Some(67.0),
                     level: Level::Warn,
-                    right: "en 3 d".to_string(),
-                    hint: "Reinicia dom 23:00 · usados en este PC 142.8M · quedan ~70.3M"
-                        .to_string(),
+                    right: "3 d".to_string(),
+                    left: "quedan ~70.3M".to_string(),
+                    at: "dom 23:00".to_string(),
+                    hint: "usados en este PC 142.8M".to_string(),
                 },
             ],
             note: None,
@@ -662,16 +723,20 @@ fn demo_view() -> View {
                     short: "5h",
                     pct: Some(7.0),
                     level: Level::Ok,
-                    right: "en 3h 52m".to_string(),
-                    hint: "Reinicia jue 06:00 · usados en este PC 1.2M · quedan ~15.9M".to_string(),
+                    right: "3h 52m".to_string(),
+                    left: "quedan ~15.9M".to_string(),
+                    at: "jue 06:00".to_string(),
+                    hint: "usados en este PC 1.2M".to_string(),
                 },
                 Row {
                     label: "Semana".to_string(),
                     short: "Sem",
                     pct: Some(3.0),
                     level: Level::Ok,
-                    right: "en 6 d".to_string(),
-                    hint: "Reinicia mié 00:00 · usados en este PC 4.8M · quedan ~155.2M".to_string(),
+                    right: "6 d".to_string(),
+                    left: "quedan ~155.2M".to_string(),
+                    at: "mié 00:00".to_string(),
+                    hint: "usados en este PC 4.8M".to_string(),
                 },
             ],
             note: Some("de hace 12 min · agy tardó demasiado en responder".to_string()),
@@ -687,16 +752,20 @@ fn demo_view() -> View {
                     short: "5h",
                     pct: Some(100.0),
                     level: Level::Bad,
-                    right: "en 1h 15m".to_string(),
-                    hint: "Reinicia jue 03:22".to_string(),
+                    right: "1h 15m".to_string(),
+                    left: String::new(),
+                    at: "jue 03:22".to_string(),
+                    hint: String::new(),
                 },
                 Row {
                     label: "Semana".to_string(),
                     short: "Sem",
                     pct: Some(42.0),
                     level: Level::Ok,
-                    right: "en 5 d".to_string(),
-                    hint: "Reinicia mar 00:00".to_string(),
+                    right: "5 d".to_string(),
+                    left: String::new(),
+                    at: "mar 00:00".to_string(),
+                    hint: String::new(),
                 },
             ],
             note: None,
@@ -741,16 +810,38 @@ fn demo_view() -> View {
     let strip = vec![
         Strip {
             name: "Claude".to_string(),
+            time: "0h 26m".to_string(),
             cells: vec![
-                ("5h".to_string(), "59%".to_string(), Level::Ok),
-                ("Sem".to_string(), "67%".to_string(), Level::Warn),
+                StripCell {
+                    label: "5h".to_string(),
+                    text: "59%".to_string(),
+                    level: Level::Ok,
+                    pct: Some(59.0),
+                },
+                StripCell {
+                    label: "Sem".to_string(),
+                    text: "67%".to_string(),
+                    level: Level::Warn,
+                    pct: Some(67.0),
+                },
             ],
         },
         Strip {
             name: "Gemini".to_string(),
+            time: "3h 52m".to_string(),
             cells: vec![
-                ("5h".to_string(), "7%".to_string(), Level::Ok),
-                ("Sem".to_string(), "3%".to_string(), Level::Ok),
+                StripCell {
+                    label: "5h".to_string(),
+                    text: "7%".to_string(),
+                    level: Level::Ok,
+                    pct: Some(7.0),
+                },
+                StripCell {
+                    label: "Sem".to_string(),
+                    text: "3%".to_string(),
+                    level: Level::Ok,
+                    pct: Some(3.0),
+                },
             ],
         },
     ];

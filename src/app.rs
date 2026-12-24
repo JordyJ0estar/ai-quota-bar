@@ -106,6 +106,7 @@ pub fn revoke() {
         st.bench
     });
     if !bench {
+        crate::mark_revoked();
         crate::stop_worker();
         let paths = Paths::resolve();
         Consent::revoke(&paths);

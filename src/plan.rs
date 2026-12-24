@@ -241,6 +241,10 @@ impl Plan {
     }
 
     fn save(&self) {
+        // Tras revocar, la consulta en vuelo no debe recrear la caché borrada.
+        if crate::is_revoked() {
+            return;
+        }
         let cache = PlanCache {
             at: self.fetched_at,
             usage: self.usage.clone(),

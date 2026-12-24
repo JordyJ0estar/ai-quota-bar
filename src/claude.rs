@@ -152,6 +152,10 @@ impl Claude {
     }
 
     fn write_cache(&self) {
+        // Tras revocar, la consulta en vuelo no debe recrear la caché borrada.
+        if crate::is_revoked() {
+            return;
+        }
         let data = encode_cache(&self.files);
         let _ = write_atomic(&self.cache_file, &data);
     }

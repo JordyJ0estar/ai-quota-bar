@@ -123,6 +123,8 @@ pub struct Settings {
     pub minimized: bool,
     pub hidden: bool,
     pub taskbar: bool,
+    pub show_claude: bool,
+    pub show_gemini: bool,
     pub colors: HashMap<String, String>,
     pub favorites: Vec<String>,
 }
@@ -139,6 +141,8 @@ impl Default for Settings {
             minimized: false,
             hidden: false,
             taskbar: false,
+            show_claude: true,
+            show_gemini: true,
             colors: HashMap::new(),
             favorites: Vec::new(),
         };
@@ -215,6 +219,17 @@ impl Settings {
         if let Some(b) = obj.get("taskbar").and_then(|v| v.as_bool()) {
             s.taskbar = b;
         }
+        if let Some(b) = obj.get("showClaude").and_then(|v| v.as_bool()) {
+            s.show_claude = b;
+        }
+        if let Some(b) = obj.get("showGemini").and_then(|v| v.as_bool()) {
+            s.show_gemini = b;
+        }
+        // Al menos una IA visible: un archivo con ambas apagadas vuelve a mostrarlas.
+        if !s.show_claude && !s.show_gemini {
+            s.show_claude = true;
+            s.show_gemini = true;
+        }
         if let Some(arr) = obj.get("favorites").and_then(|v| v.as_array()) {
             let mut favs = Vec::new();
             for item in arr {
@@ -276,6 +291,8 @@ impl Settings {
         m.insert("minimized".to_string(), Value::Bool(self.minimized));
         m.insert("hidden".to_string(), Value::Bool(self.hidden));
         m.insert("taskbar".to_string(), Value::Bool(self.taskbar));
+        m.insert("showClaude".to_string(), Value::Bool(self.show_claude));
+        m.insert("showGemini".to_string(), Value::Bool(self.show_gemini));
         m.insert(
             "favorites".to_string(),
             Value::Array(
@@ -532,5 +549,28 @@ fn query_binary(h: HKEY, name: &str) -> Option<Vec<u8>> {
         Some(buf)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_ai_hidden_in_file_load_as_visible() {
+        let file = std::env::temp_dir().join("aqb-show-test-settings.json");
+        fs::write(&file, r#"{"showClaude": false, "showGemini": false}"#).unwrap();
+        let s = Settings::load(&file);
+        let _ = fs::remove_file(&file);
+        assert!(s.show_claude && s.show_gemini);
+    }
+
+    #[test]
+    fn one_hidden_ai_stays_hidden_on_load() {
+        let file = std::env::temp_dir().join("aqb-show-test-one.json");
+        fs::write(&file, r#"{"showGemini": false}"#).unwrap();
+        let s = Settings::load(&file);
+        let _ = fs::remove_file(&file);
+        assert!(s.show_claude && !s.show_gemini);
     }
 }

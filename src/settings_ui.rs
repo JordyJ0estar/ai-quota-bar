@@ -8,17 +8,21 @@ use std::ptr;
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, ClientToScreen, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint,
-    GetDC, GetDeviceCaps, GetMonitorInfoW, InvalidateRect, MonitorFromWindow, ReleaseDC,
-    SetBkColor, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
-    DEFAULT_PITCH, FF_DONTCARE, FW_NORMAL, HBRUSH, HDC, HFONT, HGDIOBJ, LOGFONTW, LOGPIXELSY,
-    MONITORINFO, MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SRCCOPY,
+    BeginPaint, BitBlt, ClientToScreen, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW,
+    EndPaint, FillRect, GetDC, GetDeviceCaps, GetMonitorInfoW, InvalidateRect, MonitorFromWindow,
+    ReleaseDC, SetBkColor, SetBkMode, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
+    DEFAULT_CHARSET, DEFAULT_PITCH, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE,
+    FW_NORMAL, HBRUSH, HDC, HFONT, HGDIOBJ, LOGFONTW, LOGPIXELSY, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Controls::{EM_LIMITTEXT, EM_SETCUEBANNER, WM_MOUSELEAVE};
+use windows_sys::Win32::UI::Controls::{
+    DRAWITEMSTRUCT, EM_LIMITTEXT, EM_SETCUEBANNER, MEASUREITEMSTRUCT, ODS_SELECTED, ODT_MENU,
+    WM_MOUSELEAVE,
+};
 use windows_sys::Win32::UI::Controls::Dialogs::{
-    ChooseFontW, CF_FORCEFONTEXIST, CF_INITTOLOGFONTSTRUCT, CF_NOSCRIPTSEL, CF_SCREENFONTS,
-    CHOOSEFONTW,
+    ChooseFontW, CF_FORCEFONTEXIST, CF_INITTOLOGFONTSTRUCT, CF_NOSCRIPTSEL, CF_NOVERTFONTS,
+    CF_SCREENFONTS, CF_TTONLY, CHOOSEFONTW,
 };
 use windows_sys::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -30,17 +34,18 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CallWindowProcW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
     DestroyWindow, GetClientRect, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
     IsWindow, LoadCursorW, LoadImageW, MessageBoxW, MoveWindow, RegisterClassExW, SendMessageW,
-    SetCursor, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
+    SetCursor, SetForegroundWindow, SetMenuInfo, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
+    ShowWindow, MENUINFO, MF_OWNERDRAW, MIM_BACKGROUND, WM_DRAWITEM, WM_MEASUREITEM,
     TrackPopupMenuEx, CS_HREDRAW, CS_VREDRAW, EN_CHANGE, EN_KILLFOCUS, EN_SETFOCUS,
     ES_AUTOHSCROLL, ES_LEFT, ES_UPPERCASE, GCLP_HICON, GWLP_WNDPROC, HICON, HMENU, HTCLIENT,
     IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDYES, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED,
-    MB_ICONQUESTION, MB_ICONWARNING, MB_YESNO, MF_CHECKED, MF_STRING, MF_UNCHECKED, SWP_NOACTIVATE,
+    MB_ICONQUESTION, MB_ICONWARNING, MB_YESNO, SWP_NOACTIVATE,
     SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNA, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
     TPM_TOPALIGN, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
     WM_DPICHANGED, WM_ERASEBKGND, WM_GETICON, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR,
     WM_SETFONT, WM_SETICON, WNDCLASSEXW, WNDPROC, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
-    WS_EX_TOPMOST, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 
 use crate::app;
@@ -106,6 +111,8 @@ enum RowId {
     Taskbar,
     Pinned,
     Minimized,
+    ShowClaude,
+    ShowGemini,
     Startup,
     Usage,
     Account,
@@ -116,18 +123,16 @@ enum RowId {
 
 struct RowSpec {
     id: RowId,
-    page: usize,
     title: &'static str,
     desc: &'static str,
     keywords: &'static str,
     line: bool,
 }
 
-const ALL_ROWS: [RowSpec; 16] = [
+const ALL_ROWS: [RowSpec; 18] = [
     // Apariencia
     RowSpec {
         id: RowId::Style,
-        page: 0,
         title: "Estilo",
         desc: "Moderno: límites de cada IA con barra. Clásico: agrega la tabla con promedios y output.",
         keywords: "",
@@ -135,7 +140,6 @@ const ALL_ROWS: [RowSpec; 16] = [
     },
     RowSpec {
         id: RowId::Theme,
-        page: 0,
         title: "Tema",
         desc: "Colores del widget. Si cambias un color a mano, el tema pasa a Personalizado.",
         keywords: "",
@@ -143,7 +147,6 @@ const ALL_ROWS: [RowSpec; 16] = [
     },
     RowSpec {
         id: RowId::Font,
-        page: 0,
         title: "Fuente",
         desc: "Familia y tamaño del texto del widget. Una monoespaciada alinea mejor las columnas.",
         keywords: "letra tipografia",
@@ -151,7 +154,6 @@ const ALL_ROWS: [RowSpec; 16] = [
     },
     RowSpec {
         id: RowId::Opacity,
-        page: 0,
         title: "Transparencia",
         desc: "Deja ver lo que hay detrás del widget.",
         keywords: "opacidad",
@@ -159,7 +161,6 @@ const ALL_ROWS: [RowSpec; 16] = [
     },
     RowSpec {
         id: RowId::ResetLook,
-        page: 0,
         title: "Restablecer apariencia",
         desc: "Vuelve al estilo y al tema por defecto. No toca fijar, minimizar ni tus favoritos.",
         keywords: "",
@@ -168,7 +169,6 @@ const ALL_ROWS: [RowSpec; 16] = [
     // Colores
     RowSpec {
         id: RowId::ColorTarget,
-        page: 1,
         title: "Color que editas",
         desc: "Tono y saturación en la rueda, brillo en la barra. Un color propio deja el tema como Personalizado.",
         keywords: "texto fondo barras rueda hex rgb",
@@ -176,7 +176,6 @@ const ALL_ROWS: [RowSpec; 16] = [
     },
     RowSpec {
         id: RowId::Favorites,
-        page: 1,
         title: "Favoritos",
         desc: "Clic aplica el favorito al color que editas; clic derecho lo quita. Hasta 24.",
         keywords: "guardar",
@@ -185,7 +184,6 @@ const ALL_ROWS: [RowSpec; 16] = [
     // Ventana
     RowSpec {
         id: RowId::Taskbar,
-        page: 2,
         title: "Mostrar en la barra de tareas",
         desc: "Una tira junto al reloj con los límites de 5 horas y semanal de cada IA. Al pasar el mouse muestra el widget; un clic lo deja abierto; clic derecho abre el menú.",
         keywords: "taskbar barra reloj bandeja",
@@ -193,7 +191,6 @@ const ALL_ROWS: [RowSpec; 16] = [
     },
     RowSpec {
         id: RowId::Pinned,
-        page: 2,
         title: "Fijar encima de otras ventanas",
         desc: "El widget queda sobre las demás ventanas. Para ocultarlo en la bandeja hay que soltarlo.",
         keywords: "",
@@ -201,15 +198,27 @@ const ALL_ROWS: [RowSpec; 16] = [
     },
     RowSpec {
         id: RowId::Minimized,
-        page: 2,
         title: "Mostrar minimizado",
         desc: "Una sola línea con el plan de 5 horas y el semanal, o el total de hoy.",
         keywords: "",
         line: false,
     },
     RowSpec {
+        id: RowId::ShowClaude,
+        title: "Mostrar Claude",
+        desc: "Sus límites y tokens en el widget y en la tira.",
+        keywords: "ocultar desactivar ia",
+        line: true,
+    },
+    RowSpec {
+        id: RowId::ShowGemini,
+        title: "Mostrar Gemini",
+        desc: "Sus límites y tokens de Antigravity. Necesita el permiso de Gemini.",
+        keywords: "ocultar desactivar ia",
+        line: false,
+    },
+    RowSpec {
         id: RowId::Startup,
-        page: 2,
         title: "Abrir al iniciar sesión",
         desc: "Abre el widget al entrar a Windows y lo aprueba en Aplicaciones de inicio. Si lo dejaste oculto, arranca en la bandeja.",
         keywords: "arranque windows",
@@ -218,7 +227,6 @@ const ALL_ROWS: [RowSpec; 16] = [
     // Permisos
     RowSpec {
         id: RowId::Usage,
-        page: 3,
         title: "Uso de tokens de este PC",
         desc: "Necesario. Solo lee contadores de tokens y fechas; el contenido de tus conversaciones se descarta.",
         keywords: "",
@@ -226,7 +234,6 @@ const ALL_ROWS: [RowSpec; 16] = [
     },
     RowSpec {
         id: RowId::Account,
-        page: 3,
         title: "Mostrar mi cuenta",
         desc: "Email y organización de la cuenta de Claude conectada en este equipo.",
         keywords: "email",
@@ -234,7 +241,6 @@ const ALL_ROWS: [RowSpec; 16] = [
     },
     RowSpec {
         id: RowId::Plan,
-        page: 3,
         title: "Límites reales del plan",
         desc: "Usa el token de sesión de Claude Code solo en memoria para consultar api.anthropic.com, igual que /usage.",
         keywords: "token limite",
@@ -242,7 +248,6 @@ const ALL_ROWS: [RowSpec; 16] = [
     },
     RowSpec {
         id: RowId::Gemini,
-        page: 3,
         title: "Límites y tokens de Gemini",
         desc: "Ejecuta `agy usage` para leer los límites y lee los contadores locales de Antigravity. No lee tus credenciales.",
         keywords: "gemini antigravity agy limite",
@@ -250,7 +255,6 @@ const ALL_ROWS: [RowSpec; 16] = [
     },
     RowSpec {
         id: RowId::Revoke,
-        page: 3,
         title: "Revocar todos los permisos",
         desc: "Borra permisos y cachés del widget y lo cierra. Al abrirlo de nuevo te volverá a preguntar.",
         keywords: "",
@@ -318,6 +322,8 @@ enum Action {
     ToggleTaskbar(bool),
     TogglePinned(bool),
     ToggleMinimized(bool),
+    ToggleShowClaude(bool),
+    ToggleShowGemini(bool),
     ToggleStartup(bool),
     ToggleAccount(bool),
     TogglePlan(bool),
@@ -374,18 +380,17 @@ impl Fonts {
 
 // --- Bloques y layout ---
 
+/// Textos de página: título de sección, grupo y aviso de búsqueda sin resultados.
+#[derive(Clone, Copy)]
+enum TextKind {
+    Header,
+    Group,
+    Empty,
+}
+
 enum Block {
-    Header {
-        text: String,
-        rect: Rect,
-        pad_top: f32,
-    },
-    Group {
-        text: &'static str,
-        rect: Rect,
-        pad_top: f32,
-    },
-    EmptySearch {
+    Text {
+        kind: TextKind,
         text: String,
         rect: Rect,
         pad_top: f32,
@@ -428,7 +433,6 @@ struct Layout {
     blocks: Vec<Block>,
     hits: Vec<(Rect, HitTarget)>,
     tab_order: Vec<(FocusId, Option<Rect>)>,
-    hex_box: Option<Rect>,
     hex_edit: Option<Rect>,
     wheel_rect: Option<Rect>,
     bright_rect: Option<Rect>,
@@ -508,6 +512,8 @@ fn row_ctrl_size(id: RowId, k: f32) -> (f32, f32) {
         RowId::Taskbar
         | RowId::Pinned
         | RowId::Minimized
+        | RowId::ShowClaude
+        | RowId::ShowGemini
         | RowId::Startup
         | RowId::Usage
         | RowId::Account
@@ -591,9 +597,7 @@ fn compute_layout(
 
     // Construimos primero en coordenadas de documento (y >= 0) para medir el alto total y fijar scroll_y.
     enum Proto {
-        Header(String, f32, f32, f32),
-        Group(&'static str, f32, f32, f32),
-        EmptySearch(String, f32, f32),
+        Text(TextKind, String, f32, f32),
         Row {
             id: RowId,
             h: f32,
@@ -619,13 +623,13 @@ fn compute_layout(
         let pt = px(4.0, k);
         let pb = px(14.0, k);
         let th = measure_canvas.measure(&text, &fonts.title).1;
-        protos.push(Proto::Header(text, pt, pb, pt + th + pb));
+        protos.push(Proto::Text(TextKind::Header, text, pt, pt + th + pb));
     };
     let push_group = |protos: &mut Vec<Proto>, text: &'static str| {
         let pt = px(26.0, k);
         let pb = px(2.0, k);
         let th = measure_canvas.measure(text, &fonts.group).1;
-        protos.push(Proto::Group(text, pt, pb, pt + th + pb));
+        protos.push(Proto::Text(TextKind::Group, text.to_string(), pt, pt + th + pb));
     };
     let push_row = |protos: &mut Vec<Proto>, id: RowId| {
         let spec = row_spec(id);
@@ -688,7 +692,7 @@ fn compute_layout(
             let msg = format!("Sin resultados para «{}».", q_trimmed);
             let pt = px(8.0, k);
             let th = measure_canvas.measure_wrapped(&msg, &fonts.body, row_w).1;
-            protos.push(Proto::EmptySearch(msg, pt, pt + th + px(8.0, k)));
+            protos.push(Proto::Text(TextKind::Empty, msg, pt, pt + th + px(8.0, k)));
         }
     } else {
         match page.min(3) {
@@ -713,6 +717,9 @@ fn compute_layout(
                 push_row(&mut protos, RowId::Taskbar);
                 push_row(&mut protos, RowId::Pinned);
                 push_row(&mut protos, RowId::Minimized);
+                push_group(&mut protos, "IA visibles");
+                push_row(&mut protos, RowId::ShowClaude);
+                push_row(&mut protos, RowId::ShowGemini);
                 push_group(&mut protos, "Inicio");
                 push_row(&mut protos, RowId::Startup);
             }
@@ -731,9 +738,7 @@ fn compute_layout(
     let mut total_h = px(28.0, k);
     for p in &protos {
         total_h += match p {
-            Proto::Header(_, _, _, h)
-            | Proto::Group(_, _, _, h)
-            | Proto::EmptySearch(_, _, h)
+            Proto::Text(_, _, _, h)
             | Proto::Row { h, .. }
             | Proto::ColorEditor { h }
             | Proto::SwatchStrip { h, .. } => *h,
@@ -751,24 +756,9 @@ fn compute_layout(
 
     for p in protos {
         match p {
-            Proto::Header(text, pad_top, _, h) => {
-                lo.blocks.push(Block::Header {
-                    text,
-                    rect: Rect::new(content_x, y, row_w, h),
-                    pad_top,
-                });
-                y += h;
-            }
-            Proto::Group(text, pad_top, _, h) => {
-                lo.blocks.push(Block::Group {
-                    text,
-                    rect: Rect::new(content_x, y, row_w, h),
-                    pad_top,
-                });
-                y += h;
-            }
-            Proto::EmptySearch(text, pad_top, h) => {
-                lo.blocks.push(Block::EmptySearch {
+            Proto::Text(kind, text, pad_top, h) => {
+                lo.blocks.push(Block::Text {
+                    kind,
                     text,
                     rect: Rect::new(content_x, y, row_w, h),
                     pad_top,
@@ -838,6 +828,8 @@ fn compute_layout(
                         RowId::Taskbar
                         | RowId::Pinned
                         | RowId::Minimized
+                        | RowId::ShowClaude
+                        | RowId::ShowGemini
                         | RowId::Startup
                         | RowId::Account
                         | RowId::Plan
@@ -908,7 +900,6 @@ fn compute_layout(
 
                 lo.wheel_rect = Some(wheel);
                 lo.bright_rect = Some(bright);
-                lo.hex_box = Some(hex_box);
                 lo.hex_edit = Some(hex_edit);
                 let hex_doc = Rect::new(hex_box.x, hex_box.y + scroll, hex_box.w, hex_box.h);
                 lo.tab_order.push((FocusId::Hex, Some(hex_doc)));
@@ -1165,52 +1156,21 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>) {
 
     for block in &lo.blocks {
         match block {
-            Block::Header {
+            Block::Text {
+                kind,
                 text,
                 rect,
                 pad_top,
             } => {
                 if intersects_y(*rect, content_clip) {
-                    c.text(
-                        text,
-                        &f.title,
-                        C_TEXT,
-                        Rect::new(rect.x, rect.y + *pad_top, rect.w, rect.h - *pad_top),
-                        Align::Near,
-                        Align::Near,
-                    );
-                }
-            }
-            Block::Group {
-                text,
-                rect,
-                pad_top,
-            } => {
-                if intersects_y(*rect, content_clip) {
-                    c.text(
-                        text,
-                        &f.group,
-                        C_TEXT,
-                        Rect::new(rect.x, rect.y + *pad_top, rect.w, rect.h - *pad_top),
-                        Align::Near,
-                        Align::Near,
-                    );
-                }
-            }
-            Block::EmptySearch {
-                text,
-                rect,
-                pad_top,
-            } => {
-                if intersects_y(*rect, content_clip) {
-                    c.text_wrapped(
-                        text,
-                        &f.body,
-                        C_MUTED,
-                        Rect::new(rect.x, rect.y + *pad_top, rect.w, rect.h - *pad_top),
-                        Align::Near,
-                        Align::Near,
-                    );
+                    let r = Rect::new(rect.x, rect.y + *pad_top, rect.w, rect.h - *pad_top);
+                    match kind {
+                        TextKind::Header => c.text(text, &f.title, C_TEXT, r, Align::Near, Align::Near),
+                        TextKind::Group => c.text(text, &f.group, C_TEXT, r, Align::Near, Align::Near),
+                        TextKind::Empty => {
+                            c.text_wrapped(text, &f.body, C_MUTED, r, Align::Near, Align::Near)
+                        }
+                    }
                 }
             }
             Block::Row {
@@ -1377,6 +1337,12 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>) {
                     RowId::Minimized => {
                         draw_toggle(c, *ctrl_rect, a.settings.minimized, true, k, focused)
                     }
+                    RowId::ShowClaude => {
+                        draw_toggle(c, *ctrl_rect, a.settings.show_claude, true, k, focused)
+                    }
+                    RowId::ShowGemini => {
+                        draw_toggle(c, *ctrl_rect, a.settings.show_gemini, true, k, focused)
+                    }
                     RowId::Startup => draw_toggle(c, *ctrl_rect, a.startup, true, k, focused),
                     RowId::Account => {
                         draw_toggle(c, *ctrl_rect, a.consent.account, true, k, focused)
@@ -1495,7 +1461,7 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>) {
                 if hex_focused {
                     draw_focus_ring(c, *hex_box, px(8.0, k));
                 }
-                if a.draw_edit_text {
+                if a.draw_edit_text || hex_edit_visible(lo).is_none() {
                     c.text(
                         cur_hex,
                         &f.mono,
@@ -2014,6 +1980,17 @@ thread_local! {
     static UI: RefCell<Option<SettingsWin>> = const { RefCell::new(None) };
     static ORIG_EDIT_PROC: Cell<WNDPROC> = const { Cell::new(None) };
     static CLASS_REGISTERED: Cell<bool> = const { Cell::new(false) };
+    // Ancho y alto de las filas del menú de temas, leídos por WM_MEASUREITEM.
+    static THEME_MENU: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
+}
+
+/// Ejecuta `f` sobre la ventana abierta, si existe. No llamar con UI prestada ni dentro de Win32 que despache mensajes.
+fn with_win(f: impl FnOnce(&mut SettingsWin)) {
+    UI.with(|cell| {
+        if let Some(w) = cell.borrow_mut().as_mut() {
+            f(w);
+        }
+    });
 }
 
 // --- API pública (firmas fijas) ---
@@ -2040,8 +2017,9 @@ pub fn open(owner: HWND) {
 
     let scale = app::scale(owner);
     let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
-    let ex_style = WS_EX_TOPMOST;
-    let (win_w, win_h) = window_size_for_client(scale, style, ex_style);
+    // WS_EX_APPWINDOW: al ser ventana dueña, sin él no tendría botón propio en la barra de tareas.
+    let ex_style = WS_EX_TOPMOST | WS_EX_APPWINDOW;
+    let (win_w, win_h) = fit_to_work_area(owner, window_size_for_client(scale, style, ex_style));
     let (x, y) = center_on_monitor(owner, win_w, win_h);
 
     let class_w = wide_str(OsStr::new(CLASS_NAME));
@@ -2115,7 +2093,7 @@ pub fn open(owner: HWND) {
 
     let real_scale = app::scale(hwnd);
     if (real_scale - scale).abs() > 0.01 {
-        let (ww, wh) = window_size_for_client(real_scale, style, ex_style);
+        let (ww, wh) = fit_to_work_area(hwnd, window_size_for_client(real_scale, style, ex_style));
         let (cx, cy) = center_on_monitor(hwnd, ww, wh);
         unsafe {
             SetWindowPos(
@@ -2251,17 +2229,20 @@ pub fn render_page(page: usize, scale: f32) -> Bitmap {
 
 // --- Posicionamiento de los dos EDIT reales (fuera de cualquier borrow de UI) ---
 
+/// Caja hex dentro del área visible; fuera de ella su texto se pinta en el lienzo.
+fn hex_edit_visible(lo: &Layout) -> Option<Rect> {
+    lo.hex_edit
+        .filter(|r| r.y >= 2.0 && r.bottom() <= lo.client_h - 2.0)
+}
+
 fn position_child_edits() {
     let info = UI.with(|cell| {
         let borrow = cell.borrow();
         let w = borrow.as_ref()?;
-        let lo = &w.layout;
-        let hex_vis = lo.hex_edit.filter(|r| {
-            r.y >= 2.0 && r.bottom() <= lo.client_h - 2.0
-        });
-        Some((w.search_hwnd, lo.search_edit, w.hex_hwnd, hex_vis))
+        let hex_vis = hex_edit_visible(&w.layout);
+        Some((w.hwnd, w.search_hwnd, w.layout.search_edit, w.hex_hwnd, hex_vis))
     });
-    let Some((search_hwnd, sr, hex_hwnd, hex_vis)) = info else {
+    let Some((hwnd, search_hwnd, sr, hex_hwnd, hex_vis)) = info else {
         return;
     };
     unsafe {
@@ -2284,26 +2265,22 @@ fn position_child_edits() {
             );
             ShowWindow(hex_hwnd, SW_SHOWNA);
         } else {
+            // Un EDIT oculto no debe conservar el foco: el teclado vuelve a la ventana.
+            if GetFocus() == hex_hwnd {
+                SetFocus(hwnd);
+            }
             ShowWindow(hex_hwnd, SW_HIDE);
         }
     }
 }
 
 fn set_edit_text_silent(edit: HWND, text: &str) {
-    UI.with(|cell| {
-        if let Some(w) = cell.borrow_mut().as_mut() {
-            w.ignore_edit_events = true;
-        }
-    });
+    with_win(|w| w.ignore_edit_events = true);
     let wtext = wide_str(OsStr::new(text));
     unsafe {
         SetWindowTextW(edit, wtext.as_ptr());
     }
-    UI.with(|cell| {
-        if let Some(w) = cell.borrow_mut().as_mut() {
-            w.ignore_edit_events = false;
-        }
-    });
+    with_win(|w| w.ignore_edit_events = false);
 }
 
 fn read_edit_text(edit: HWND) -> String {
@@ -2323,21 +2300,17 @@ fn run_action(hwnd: HWND, action: Action) {
         Action::None => {}
         Action::ChangeStyle(st) => {
             app::change(|s| s.style = st.to_string());
-            sync();
         }
         Action::OpenThemeMenu(btn_rect) => open_theme_menu(hwnd, btn_rect),
         Action::PickFont => pick_font(hwnd),
         Action::ChangeOpacity(op) => {
             app::change(|s| s.opacity = op);
-            sync();
         }
         Action::ResetLook => {
             app::reset_look();
-            sync();
         }
         Action::ChangeColor(key, hex) => {
             app::change(|s| s.set_color(&key, &hex));
-            sync();
         }
         Action::SaveFav => {
             let key = UI.with(|c| {
@@ -2356,32 +2329,38 @@ fn run_action(hwnd: HWND, action: Action) {
                     }
                 }
             });
-            sync();
         }
         Action::RemoveFav(hex) => {
             app::change(|s| s.favorites.retain(|x| x != &hex));
-            sync();
         }
         Action::ToggleTaskbar(v) => {
             app::change(|s| s.taskbar = v);
-            sync();
         }
         Action::TogglePinned(v) => {
             app::change(|s| s.pinned = v);
-            sync();
         }
         Action::ToggleMinimized(v) => {
             app::change(|s| s.minimized = v);
+        }
+        // Al menos una IA queda visible: apagar la última no hace nada.
+        Action::ToggleShowClaude(v) => {
+            if v || app::settings().show_gemini {
+                app::change(|s| s.show_claude = v);
+                crate::request_reload();
+            }
+            sync();
+        }
+        Action::ToggleShowGemini(v) => {
+            if v || app::settings().show_claude {
+                app::change(|s| s.show_gemini = v);
+                crate::request_reload();
+            }
             sync();
         }
         Action::ToggleStartup(v) => {
             let _ = Startup::set_enabled(v);
             let actual = Startup::is_enabled();
-            UI.with(|cell| {
-                if let Some(w) = cell.borrow_mut().as_mut() {
-                    w.startup = actual;
-                }
-            });
+            with_win(|w| w.startup = actual);
             invalidate(hwnd);
         }
         Action::ToggleAccount(v) => {
@@ -2442,16 +2421,14 @@ fn run_action(hwnd: HWND, action: Action) {
                 set_edit_text_silent(sh, "");
             }
             let settings = app::settings();
-            UI.with(|cell| {
-                if let Some(w) = cell.borrow_mut().as_mut() {
-                    w.query.clear();
-                    w.page = p.min(3);
-                    w.scroll_y = 0.0;
-                    if w.page == 2 {
-                        w.startup = Startup::is_enabled();
-                    }
-                    w.relayout(&settings);
+            with_win(|w| {
+                w.query.clear();
+                w.page = p.min(3);
+                w.scroll_y = 0.0;
+                if w.page == 2 {
+                    w.startup = Startup::is_enabled();
                 }
+                w.relayout(&settings);
             });
             position_child_edits();
             invalidate(hwnd);
@@ -2466,19 +2443,33 @@ fn open_theme_menu(hwnd: HWND, btn_rect: Rect) {
     }
     let _guard = PopupMenu(hmenu);
     let cur_theme = app::settings().theme;
-    for (i, &(name, _)) in THEMES.iter().enumerate() {
-        let flags = MF_STRING
-            | if cur_theme.as_deref() == Some(name) {
-                MF_CHECKED
-            } else {
-                MF_UNCHECKED
-            };
-        let label = wide_str(OsStr::new(name));
-        unsafe {
-            AppendMenuW(hmenu, flags, i + 1, label.as_ptr());
+    let scale = UI.with(|c| c.borrow().as_ref().map(|w| w.scale).unwrap_or(1.0));
+    // Menú de propietario: fondo oscuro y ancho igual al botón, sin ordinales de uxtheme.
+    let back = GdiBrush::new(C_CTRL);
+    let info = MENUINFO {
+        cbSize: size_of::<MENUINFO>() as u32,
+        fMask: MIM_BACKGROUND,
+        dwStyle: 0,
+        cyMax: 0,
+        hbrBack: back.0,
+        dwContextHelpID: 0,
+        dwMenuData: 0,
+    };
+    // Las cadenas viven hasta que termina TrackPopupMenuEx; el dueño las pinta en WM_DRAWITEM.
+    let labels: Vec<Vec<u16>> = THEMES
+        .iter()
+        .map(|&(name, _)| {
+            let mark = if cur_theme.as_deref() == Some(name) { "✓ " } else { "   " };
+            wide_str(OsStr::new(&format!("{mark}{name}")))
+        })
+        .collect();
+    unsafe {
+        SetMenuInfo(hmenu, &info);
+        for (i, label) in labels.iter().enumerate() {
+            AppendMenuW(hmenu, MF_OWNERDRAW, i + 1, label.as_ptr());
         }
     }
-    let scale = UI.with(|c| c.borrow().as_ref().map(|w| w.scale).unwrap_or(1.0));
+    THEME_MENU.with(|c| c.set((btn_rect.w.round() as i32, px(26.0, scale).round() as i32)));
     let mut pt = POINT {
         x: btn_rect.x.round() as i32,
         y: (btn_rect.bottom() + px(4.0, scale)).round() as i32,
@@ -2500,9 +2491,26 @@ fn open_theme_menu(hwnd: HWND, btn_rect: Rect) {
         let idx = (cmd - 1) as usize;
         if let Some(&(name, _)) = THEMES.get(idx) {
             app::change(|s| s.set_theme(name));
-            sync();
         }
     }
+}
+
+/// Pinta una opción del menú de temas: fondo, marca y nombre, con el color de la app.
+unsafe fn draw_theme_item(d: &DRAWITEMSTRUCT) {
+    let bg = if d.itemState & ODS_SELECTED != 0 { C_ACCENT } else { C_CTRL };
+    let brush = GdiBrush::new(bg);
+    FillRect(d.hDC, &d.rcItem, brush.0);
+    SetBkMode(d.hDC, TRANSPARENT as i32);
+    SetTextColor(d.hDC, C_TEXT.to_colorref() as COLORREF);
+    let mut rc = d.rcItem;
+    rc.left += (rc.bottom - rc.top) / 3;
+    DrawTextW(
+        d.hDC,
+        d.itemData as *const u16,
+        -1,
+        &mut rc,
+        DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX,
+    );
 }
 
 fn pick_font(hwnd: HWND) {
@@ -2531,7 +2539,12 @@ fn pick_font(hwnd: HWND) {
     cf.hwndOwner = hwnd;
     cf.lpLogFont = &mut lf;
     cf.iPointSize = (cur.font_size * 10.0).round() as i32;
-    cf.Flags = CF_INITTOLOGFONTSTRUCT | CF_SCREENFONTS | CF_FORCEFONTEXIST | CF_NOSCRIPTSEL;
+    cf.Flags = CF_INITTOLOGFONTSTRUCT
+        | CF_SCREENFONTS
+        | CF_FORCEFONTEXIST
+        | CF_NOSCRIPTSEL
+        | CF_TTONLY
+        | CF_NOVERTFONTS;
 
     let ok = unsafe { ChooseFontW(&mut cf) };
     if ok != 0 {
@@ -2547,7 +2560,6 @@ fn pick_font(hwnd: HWND) {
                 s.font = name;
                 s.font_size = pt;
             });
-            sync();
         }
     }
 }
@@ -2594,11 +2606,7 @@ fn apply_hex_from_edit(hwnd: HWND) {
                 .cloned()
                 .unwrap_or_else(|| "#000000".to_string())
         });
-        UI.with(|cell| {
-            if let Some(w) = cell.borrow_mut().as_mut() {
-                w.last_hex_text = cur.clone();
-            }
-        });
+        with_win(|w| w.last_hex_text = cur.clone());
         set_edit_text_silent(hex_hwnd, &cur);
         invalidate(hwnd);
     }
@@ -2782,6 +2790,8 @@ fn activate_row_key(w: &SettingsWin, id: RowId, settings: &Settings, consent: &C
         RowId::Taskbar => Action::ToggleTaskbar(!settings.taskbar),
         RowId::Pinned => Action::TogglePinned(!settings.pinned),
         RowId::Minimized => Action::ToggleMinimized(!settings.minimized),
+        RowId::ShowClaude => Action::ToggleShowClaude(!settings.show_claude),
+        RowId::ShowGemini => Action::ToggleShowGemini(!settings.show_gemini),
         RowId::Startup => Action::ToggleStartup(!w.startup),
         RowId::Account => Action::ToggleAccount(!consent.account),
         RowId::Plan => Action::TogglePlan(!consent.plan),
@@ -2858,6 +2868,11 @@ fn update_drag(w: &mut SettingsWin, x: f32, y: f32, settings: &Settings) -> Acti
 }
 
 fn handle_lbutton_down(hwnd: HWND, x: f32, y: f32) {
+    // Antes de cambiar el color editado, la caja hex aplica (o descarta) su texto con el índice anterior.
+    let focus = unsafe { GetFocus() };
+    if !focus.is_null() && UI.with(|cell| cell.borrow().as_ref().is_some_and(|w| w.hex_hwnd == focus)) {
+        apply_hex_from_edit(hwnd);
+    }
     let settings = app::settings();
     let consent = app::consent();
     let (capture, focus_edit, focus_main, need_sync, scrolled, act) = UI.with(|cell| {
@@ -3122,7 +3137,7 @@ fn handle_dpi_changed(hwnd: HWND, new_dpi: u32, suggested: *const RECT) {
     if !suggested.is_null() {
         let r = unsafe { &*suggested };
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
-        let (ww, wh) = window_size_for_client(new_scale, style, WS_EX_TOPMOST);
+        let (ww, wh) = fit_to_work_area(hwnd, window_size_for_client(new_scale, style, WS_EX_TOPMOST | WS_EX_APPWINDOW));
         unsafe {
             SetWindowPos(
                 hwnd,
@@ -3143,11 +3158,7 @@ fn handle_dpi_changed(hwnd: HWND, new_dpi: u32, suggested: *const RECT) {
         }
     }
 
-    UI.with(|cell| {
-        if let Some(w) = cell.borrow_mut().as_mut() {
-            w.relayout(&settings);
-        }
-    });
+    with_win(|w| w.relayout(&settings));
     position_child_edits();
     invalidate(hwnd);
 }
@@ -3315,7 +3326,8 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_SETCURSOR => {
-            if (lparam & 0xFFFF) as u32 == HTCLIENT {
+            // Solo la propia ventana fija el cursor; los EDIT hijos mantienen el de texto.
+            if wparam == hwnd as usize && (lparam & 0xFFFF) as u32 == HTCLIENT {
                 let cursor_id = UI.with(|cell| {
                     let b = cell.borrow();
                     let hover = b.as_ref().and_then(|w| w.hover);
@@ -3333,6 +3345,24 @@ unsafe extern "system" fn wnd_proc(
                 }
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_MEASUREITEM => {
+            let mi = &mut *(lparam as *mut MEASUREITEMSTRUCT);
+            if mi.CtlType != ODT_MENU {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            }
+            let (w, h) = THEME_MENU.with(|c| c.get());
+            mi.itemWidth = w as u32;
+            mi.itemHeight = h as u32;
+            1
+        }
+        WM_DRAWITEM => {
+            let d = &*(lparam as *const DRAWITEMSTRUCT);
+            if d.CtlType != ODT_MENU {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            }
+            draw_theme_item(d);
+            1
         }
         WM_KEYDOWN => {
             handle_keydown(hwnd, (wparam & 0xFFFF) as u16);
@@ -3498,6 +3528,20 @@ fn window_size_for_client(scale: f32, style: u32, ex_style: u32) -> (i32, i32) {
         AdjustWindowRectExForDpi(&mut r, style, 0, ex_style, dpi);
     }
     (r.right - r.left, r.bottom - r.top)
+}
+
+/// Ajusta el tamaño de la ventana al área de trabajo del monitor (el contenido ya hace scroll).
+fn fit_to_work_area(hwnd: HWND, (w, h): (i32, i32)) -> (i32, i32) {
+    unsafe {
+        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi: MONITORINFO = zeroed();
+        mi.cbSize = size_of::<MONITORINFO>() as u32;
+        if !mon.is_null() && GetMonitorInfoW(mon, &mut mi) != 0 {
+            let wa = mi.rcWork;
+            return (w.min(wa.right - wa.left), h.min(wa.bottom - wa.top));
+        }
+    }
+    (w, h)
 }
 
 fn center_on_monitor(owner: HWND, w: i32, h: i32) -> (i32, i32) {

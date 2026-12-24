@@ -38,7 +38,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::app;
 use crate::config::Settings;
 use crate::gfx::{Align, Bitmap, Canvas, Color, Font, Rect, Weight};
-use crate::model::{Level, View};
+use crate::model::{Level, Row, View};
 use crate::settings_ui;
 use crate::strip;
 use crate::tray::{self, MenuAction, Tray, APP_NAME, WM_APP_TRAY};
@@ -1032,7 +1032,8 @@ fn relayout_ex(anchor_bottom_right: bool) {
     let cur_h = cur.bottom - cur.top;
 
     if nw != cur_w || nh != cur_h {
-        if anchor_bottom_right && placed && !card_mode {
+        // Con la tarjeta sin tira, la esquina inferior derecha se mantiene y no se vuelve a ubicar junto al cursor.
+        if anchor_bottom_right && placed && (!card_mode || !strip::is_shown()) {
             // Mantiene fija la esquina inferior derecha al crecer o encogerse.
             let nx = cur.right - nw;
             let ny = cur.bottom - nh;
@@ -1082,6 +1083,15 @@ fn ensure_fonts(st: &mut WidgetState, s: &Settings) {
 // --- Dibujo y medición unificados ---
 
 #[allow(clippy::too_many_arguments)]
+/// Tiempo hasta el reinicio y hora de reinicio, separados por " · ".
+fn row_time(row: &Row) -> String {
+    if row.at.is_empty() {
+        row.right.clone()
+    } else {
+        format!("{} · {}", row.right, row.at)
+    }
+}
+
 fn layout_and_draw(
     mut target: Option<&mut Canvas<'_>>,
     mc: &Canvas<'_>,
@@ -1227,7 +1237,9 @@ fn layout_and_draw(
         .0
         .max(mc.measure("Semana", &fonts.f).0);
     let mut pct_w = mc.measure("100%", &fonts.fb).0;
-    let mut right_w = mc.measure("en 23h 59m", &fonts.f).0;
+    // Columna de tokens que quedan (sin espacio si ninguna fila la tiene) y de tiempo con la hora de reinicio.
+    let mut left_w = 0.0f32;
+    let mut right_w = 0.0f32;
     let mut has_any_bar_row = false;
 
     for prov in &v.providers {
@@ -1235,13 +1247,15 @@ fn layout_and_draw(
             has_any_bar_row = true;
             label_w = label_w.max(mc.measure(&row.label, &fonts.f).0);
             pct_w = pct_w.max(mc.measure(&fmt_pct(row.pct), &fonts.fb).0);
-            right_w = right_w.max(mc.measure(&row.right, &fonts.f).0);
+            left_w = left_w.max(mc.measure(&row.left, &fonts.f).0);
+            right_w = right_w.max(mc.measure(&row_time(row), &fonts.f).0);
         }
     }
+    let left_part = if left_w > 0.0 { left_w + col_gap } else { 0.0 };
 
     let min_bar_w = (line_h * 7.5).round().max((96.0 * scale).round());
     let rows_min_w = if has_any_bar_row {
-        pad + label_w + col_gap + min_bar_w + col_gap + pct_w + col_gap + right_w + pad
+        pad + label_w + col_gap + min_bar_w + col_gap + pct_w + col_gap + left_part + right_w + pad
     } else {
         // Sin filas de plan: ancho holgado para las 3 líneas simples (Sesión, Hoy, Semana).
         let mut plain_w = (220.0 * scale).round();
@@ -1305,7 +1319,7 @@ fn layout_and_draw(
         .max(classic_min_w)
         .ceil();
     let content_w = width - 2.0 * pad;
-    let bar_w = (content_w - label_w - pct_w - right_w - 3.0 * col_gap).max(min_bar_w);
+    let bar_w = (content_w - label_w - pct_w - left_part - right_w - 3.0 * col_gap).max(min_bar_w);
 
     // --- Pasada 2: layout y dibujo de cada bloque ---
     let mut y = (10.0 * scale).round();
@@ -1422,9 +1436,20 @@ fn layout_and_draw(
                         Align::Far,
                         Align::Center,
                     );
-                    let rx = px + pct_w + col_gap;
+                    let mut rx = px + pct_w + col_gap;
+                    if left_w > 0.0 {
+                        c.text(
+                            &row.left,
+                            &fonts.f,
+                            look.dim,
+                            Rect::new(rx, y, left_w, row_h),
+                            Align::Far,
+                            Align::Center,
+                        );
+                        rx += left_w + col_gap;
+                    }
                     c.text(
-                        &row.right,
+                        &row_time(row),
                         &fonts.f,
                         look.dim,
                         Rect::new(rx, y, right_w, row_h),
@@ -2027,6 +2052,10 @@ unsafe extern "system" fn widget_wnd_proc(
                 }
             }
 
+            // El icono de bandeja usa este HWND: se quita antes de que la ventana deje de existir.
+            let tray_op = TRAY.with(|t| t.borrow_mut().as_mut().and_then(|tr| tr.plan_visible(false)));
+            tray::apply_op(tray_op);
+
             let tip = WIDGET.with(|w| {
                 let mut borrow = w.borrow_mut();
                 let st = borrow.as_mut()?;
@@ -2082,7 +2111,9 @@ mod tests {
                         short: "5h",
                         pct: Some(50.0),
                         level: Level::Ok,
-                        right: "en 1h 00m".to_string(),
+                        right: "1h 00m".to_string(),
+                        left: "quedan ~10M".to_string(),
+                        at: "07:00".to_string(),
                         hint: "hint".to_string(),
                     }]
                 } else {

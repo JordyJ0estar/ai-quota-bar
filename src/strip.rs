@@ -683,10 +683,10 @@ fn layout_and_draw(
                     let cell = r
                         .cells
                         .iter()
-                        .find(|(short, _, _)| short == "5h")
+                        .find(|c| c.label == "5h")
                         .or_else(|| r.cells.first());
                     match cell {
-                        Some((_, val, lvl)) => (r.name.as_str(), val.as_str(), *lvl),
+                        Some(c) => (r.name.as_str(), c.text.as_str(), c.level),
                         None => (r.name.as_str(), "–", Level::None),
                     }
                 })
@@ -781,26 +781,41 @@ fn layout_and_draw(
     let name_gap = (8.0 * scale).round();
     let lv_gap = (4.0 * scale).round();
     let cell_gap = (10.0 * scale).round();
+    // Mini medidor de 24x4 como en Barra.cs; el hueco se reserva también sin porcentaje.
+    let meter_w = (24.0 * scale).round();
+    let meter_h = (4.0 * scale).round().max(3.0);
+    let track = if dark {
+        Color::argb(0x50, 255, 255, 255)
+    } else {
+        Color::argb(0x38, 0, 0, 0)
+    };
 
     let mut name_w = 0.0f32;
+    let mut time_w = 0.0f32;
     let mut max_cells = 0usize;
     for r in rows {
         name_w = name_w.max(mc.measure(&r.name, &f).0);
+        if !r.time.is_empty() {
+            time_w = time_w.max(mc.measure(&r.time, &f).0);
+        }
         max_cells = max_cells.max(r.cells.len());
     }
     let mut lbl_w = vec![0.0f32; max_cells];
-    let mut val_w = vec![0.0f32; max_cells];
+    // El valor siempre cabe "100%" para que las columnas no cambien de ancho al actualizar.
+    let mut val_w = vec![mc.measure("100%", &fb).0; max_cells];
     for r in rows {
-        for (j, (lbl, val, _)) in r.cells.iter().enumerate() {
-            lbl_w[j] = lbl_w[j].max(mc.measure(lbl, &f).0);
-            val_w[j] = val_w[j].max(mc.measure(val, &fb).0);
+        for (j, cell) in r.cells.iter().enumerate() {
+            lbl_w[j] = lbl_w[j].max(mc.measure(&cell.label, &f).0);
+            val_w[j] = val_w[j].max(mc.measure(&cell.text, &fb).0);
         }
     }
 
     let mut content_w = name_w;
+    if time_w > 0.0 {
+        content_w += name_gap + time_w;
+    }
     for j in 0..max_cells {
-        content_w += if j == 0 { name_gap } else { cell_gap };
-        content_w += lbl_w[j] + lv_gap + val_w[j];
+        content_w += cell_gap + lbl_w[j] + lv_gap + meter_w + lv_gap + val_w[j];
     }
     let w = (pad + content_w + pad).ceil();
     let h = bar_h.max(rows.len() as f32 * row_h + (4.0 * scale).round()).ceil();
@@ -828,10 +843,22 @@ fn layout_and_draw(
                 Align::Center,
             );
             x += name_w;
-            for (j, (lbl, val, lvl)) in r.cells.iter().enumerate() {
-                x += if j == 0 { name_gap } else { cell_gap };
+            if time_w > 0.0 {
+                x += name_gap;
                 c.text(
-                    lbl,
+                    &r.time,
+                    &f,
+                    dim,
+                    Rect::new(x, y, time_w, row_h),
+                    Align::Near,
+                    Align::Center,
+                );
+                x += time_w;
+            }
+            for (j, cell) in r.cells.iter().enumerate() {
+                x += cell_gap;
+                c.text(
+                    &cell.label,
                     &f,
                     dim,
                     Rect::new(x, y, lbl_w[j], row_h),
@@ -839,10 +866,21 @@ fn layout_and_draw(
                     Align::Center,
                 );
                 x += lbl_w[j] + lv_gap;
+                if let Some(p) = cell.pct {
+                    let my = y + ((row_h - meter_h) / 2.0).round();
+                    let level = strip_level_color(cell.level, dark, fg);
+                    c.fill_round(Rect::new(x, my, meter_w, meter_h), meter_h / 2.0, track, None);
+                    let fill_w = (meter_w * (p as f32 / 100.0).clamp(0.0, 1.0)).round();
+                    if fill_w > 0.0 {
+                        let fw = fill_w.max(meter_h);
+                        c.fill_round(Rect::new(x, my, fw, meter_h), meter_h / 2.0, level, None);
+                    }
+                }
+                x += meter_w + lv_gap;
                 c.text(
-                    val,
+                    &cell.text,
                     &fb,
-                    strip_level_color(*lvl, dark, fg),
+                    strip_level_color(cell.level, dark, fg),
                     Rect::new(x, y, val_w[j], row_h),
                     Align::Far,
                     Align::Center,
@@ -1113,6 +1151,16 @@ fn rects_intersect(a: &RECT, b: &RECT) -> bool {
 mod tests {
     use super::*;
     use crate::gfx::Token;
+    use crate::model::StripCell;
+
+    fn cell(label: &str, text: &str, level: Level, pct: Option<f64>) -> StripCell {
+        StripCell {
+            label: label.to_string(),
+            text: text.to_string(),
+            level,
+            pct,
+        }
+    }
 
     #[test]
     fn strip_renders_empty_single_dual_and_vertical() {
@@ -1137,16 +1185,18 @@ mod tests {
             strip: vec![
                 Strip {
                     name: "Claude".to_string(),
+                    time: "4h 28m".to_string(),
                     cells: vec![
-                        ("5h".to_string(), "59%".to_string(), Level::Ok),
-                        ("Sem".to_string(), "67%".to_string(), Level::Warn),
+                        cell("5h", "59%", Level::Ok, Some(59.0)),
+                        cell("Sem", "67%", Level::Warn, Some(67.0)),
                     ],
                 },
                 Strip {
                     name: "Gemini".to_string(),
+                    time: String::new(),
                     cells: vec![
-                        ("5h".to_string(), "7%".to_string(), Level::Ok),
-                        ("Sem".to_string(), "–".to_string(), Level::None),
+                        cell("5h", "7%", Level::Ok, Some(7.0)),
+                        cell("Sem", "1.2M", Level::None, None),
                     ],
                 },
             ],
@@ -1156,5 +1206,9 @@ mod tests {
 
         let (wv, hv) = layout_and_draw(None, &mc, Some(&view), 64.0, true, false, false, 1.0);
         assert!(wv >= 24 && wv <= 60 && hv > 64);
+
+        // Celda sin porcentaje: la tira la dibuja igual (sin medidor) y no se sale del ancho medido.
+        let (wh, _) = layout_and_draw(None, &mc, Some(&view), 48.0, false, true, false, 1.0);
+        assert!(wh > 100);
     }
 }
