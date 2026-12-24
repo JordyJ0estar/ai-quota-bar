@@ -13,6 +13,7 @@ use crate::config::{Consent, Paths, Settings};
 struct AppState {
     settings: Settings,
     consent: Consent,
+    bench: bool,
 }
 
 impl AppState {
@@ -20,12 +21,35 @@ impl AppState {
         Self {
             settings: Settings::default(),
             consent: Consent::default(),
+            bench: false,
         }
     }
 }
 
 thread_local! {
     static STATE: RefCell<AppState> = RefCell::new(AppState::new());
+}
+
+pub(crate) fn init(settings: Settings, consent: Consent, bench: bool) {
+    STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        st.settings = settings;
+        st.consent = consent;
+        st.bench = bench;
+    });
+}
+
+pub(crate) fn is_bench() -> bool {
+    STATE.with(|s| s.borrow().bench)
+}
+
+pub(crate) fn save_settings_now() {
+    if is_bench() {
+        return;
+    }
+    let s = settings();
+    let paths = Paths::resolve();
+    let _ = s.save(&paths.file("settings.json"));
 }
 
 pub fn settings() -> Settings {
@@ -36,18 +60,28 @@ pub fn consent() -> Consent {
     STATE.with(|s| s.borrow().consent.clone())
 }
 
-/// Aplica un cambio a los ajustes (el agente A añade notificaciones y guardado diferido a 400 ms).
+/// Aplica un cambio a los ajustes, actualiza la interfaz y programa el guardado diferido.
 pub fn change(f: impl FnOnce(&mut Settings)) {
     let mut next = settings();
     f(&mut next);
     STATE.with(|s| s.borrow_mut().settings = next);
+    // Sin préstamo activo de STATE: las actualizaciones pueden despachar mensajes Win32.
+    crate::widget::on_settings_changed();
+    crate::settings_ui::sync();
 }
 
-/// Guarda los nuevos permisos (el agente A dispara además el refresco de datos).
+/// Guarda los nuevos permisos y pide al hilo de datos un refresco.
 pub fn set_consent(c: Consent) {
-    STATE.with(|s| s.borrow_mut().consent = c.clone());
-    let paths = Paths::resolve();
-    let _ = c.save(&paths);
+    let bench = STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        st.consent = c.clone();
+        st.bench
+    });
+    if !bench {
+        let paths = Paths::resolve();
+        let _ = c.save(&paths);
+    }
+    crate::request_refresh(true);
 }
 
 /// Puerto de ResetLook: vuelve al estilo, fuente, opacidad y tema por defecto sin tocar ventana ni favoritos.
@@ -66,9 +100,16 @@ pub fn reset_look() {
 
 /// Borra permisos y cachés en disco y cierra la aplicación.
 pub fn revoke() {
-    STATE.with(|s| s.borrow_mut().consent = Consent::default());
-    let paths = Paths::resolve();
-    Consent::revoke(&paths);
+    let bench = STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        st.consent = Consent::default();
+        st.bench
+    });
+    if !bench {
+        crate::stop_worker();
+        let paths = Paths::resolve();
+        Consent::revoke(&paths);
+    }
     unsafe {
         PostQuitMessage(0);
     }

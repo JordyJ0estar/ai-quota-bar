@@ -124,9 +124,8 @@ impl Plan {
         self.loaded = true;
     }
 
-    /// Uso cada 3 min, perfil una vez al día (solo con permiso de cuenta); ante 429 espera Retry-After o duplica desde 4 hasta 30 min.
-    pub fn fetch(&mut self, fresh: bool, account: bool) {
-        let now = now_ms();
+    /// Carga la caché en disco sin consultar la red.
+    pub fn load_cached(&mut self, account: bool) {
         if !self.loaded {
             self.load();
             self.loaded = true;
@@ -137,6 +136,12 @@ impl Plan {
             self.email_at = 0;
             self.save();
         }
+    }
+
+    /// Uso cada 3 min, perfil una vez al día (solo con permiso de cuenta); ante 429 espera Retry-After o duplica desde 4 hasta 30 min.
+    pub fn fetch(&mut self, fresh: bool, account: bool) {
+        let now = now_ms();
+        self.load_cached(account);
         // "Actualizar" adelanta la consulta normal, pero nunca salta una espera pedida por la API.
         if now < self.next_at && !(fresh && self.wait == 0 && now - self.last_try > FRESH_COOLDOWN_MS)
         {

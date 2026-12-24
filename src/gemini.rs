@@ -164,13 +164,18 @@ impl Gemini {
         self.db_cache.clear();
     }
 
-    /// Parte 1: límites cada 5 min; tras fallo espera 10 min; `fresh` salta la espera pero no antes de 30 s.
-    pub fn fetch_limits(&mut self, fresh: bool) {
-        let now = now_ms();
+    /// Carga la caché de límites en disco sin ejecutar `agy`.
+    pub fn load_cached(&mut self) {
         if !self.loaded {
             self.load_cache();
             self.loaded = true;
         }
+    }
+
+    /// Parte 1: límites cada 5 min; tras fallo espera 10 min; `fresh` salta la espera pero no antes de 30 s.
+    pub fn fetch_limits(&mut self, fresh: bool) {
+        let now = now_ms();
+        self.load_cached();
         if now < self.next_at && !(fresh && now - self.last_try > FRESH_COOLDOWN_MS) {
             return;
         }
@@ -308,6 +313,14 @@ struct AgyBucket {
     window: Option<String>,
     remaining_fraction: Option<f64>,
     reset_time: Option<String>,
+}
+
+/// Indica si existe `agy` o alguna carpeta de Antigravity (para preguntar permiso de Gemini).
+pub fn detected(paths: &Paths) -> bool {
+    find_agy().is_some()
+        || paths.gemini_root.join("antigravity").exists()
+        || paths.gemini_root.join("antigravity-cli").exists()
+        || paths.gemini_dirs.iter().any(|d| d.exists())
 }
 
 fn find_agy() -> Option<PathBuf> {

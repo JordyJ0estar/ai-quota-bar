@@ -397,6 +397,23 @@ fn build_gemini_row(
     }
 }
 
+/// Arma la vista inicial solo con archivos en caché (sin red ni `agy`), para pintar rápido al arrancar.
+pub fn build_cached(
+    paths: &Paths,
+    claude: &mut Claude,
+    plan: &mut Plan,
+    gemini: &mut Gemini,
+    consent: &Consent,
+) -> View {
+    if consent.plan {
+        plan.load_cached(consent.account);
+    }
+    if consent.gemini {
+        gemini.load_cached();
+    }
+    build_from_state(paths, claude, plan, gemini, consent)
+}
+
 /// Arma la vista completa del widget a partir de los estados de Claude, Plan y Gemini.
 pub fn build(
     paths: &Paths,
@@ -412,6 +429,16 @@ pub fn build(
     if consent.gemini {
         gemini.fetch_limits(fresh);
     }
+    build_from_state(paths, claude, plan, gemini, consent)
+}
+
+fn build_from_state(
+    paths: &Paths,
+    claude: &mut Claude,
+    plan: &Plan,
+    gemini: &mut Gemini,
+    consent: &Consent,
+) -> View {
 
     // Se toma `now` tras red y `agy` para que edades, ventanas y hora de actualización sean consistentes.
     let now = now_ms();

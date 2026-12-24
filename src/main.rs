@@ -1,7 +1,6 @@
 #![windows_subsystem = "windows"]
 
-// Punto de entrada de AI Quota Bar (Etapa 1: núcleo de datos y comandos de línea).
-// La interfaz entra en la Etapa 2; mientras tanto las piezas del núcleo quedan sin llamarse desde main.
+// Punto de entrada de AI Quota Bar: instancia única, permisos, hilo de datos, bucle de mensajes y --bench.
 #[allow(dead_code)]
 mod app;
 #[allow(dead_code)]
@@ -18,16 +17,129 @@ mod model;
 mod plan;
 #[allow(dead_code)]
 mod settings_ui;
+mod strip;
+mod tray;
 #[allow(dead_code)]
 mod util;
+mod widget;
 
-use std::path::PathBuf;
+use std::cell::RefCell;
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, FILETIME, HANDLE, HWND, LPARAM, WAIT_OBJECT_0,
+};
+use windows_sys::Win32::System::ProcessStatus::{
+    K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, GetProcessTimes, SetEvent, INFINITE,
+};
+
+// CreateEventW/CreateMutexW están detrás de Win32_Security en windows-sys; solo pasamos null en lpAttributes.
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateEventW(
+        attrs: *const core::ffi::c_void,
+        manual_reset: i32,
+        initial_state: i32,
+        name: *const u16,
+    ) -> HANDLE;
+    fn CreateMutexW(
+        attrs: *const core::ffi::c_void,
+        initial_owner: i32,
+        name: *const u16,
+    ) -> HANDLE;
+}
+use windows_sys::Win32::UI::Controls::{
+    InitCommonControlsEx, ICC_STANDARD_CLASSES, ICC_WIN95_CLASSES, INITCOMMONCONTROLSEX,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    AllowSetForegroundWindow, DispatchMessageW, MessageBoxW, MsgWaitForMultipleObjects,
+    PeekMessageW, PostMessageW, TranslateMessage, ASFW_ANY, IDYES, MB_ICONQUESTION, MB_YESNO, MSG,
+    PM_REMOVE, QS_ALLINPUT, WM_CLOSE, WM_QUIT,
+};
 
 use claude::Claude;
-use config::{Consent, Paths, Startup};
+use config::{Consent, Paths, Settings, Startup};
 use gemini::Gemini;
+use gfx::Color;
+use model::{Level, LocalRow, Provider, Row, Strip, View};
+use plan::Plan;
+use tray::APP_NAME;
+use util::wide_str;
+
+enum WorkerCmd {
+    Initial(Consent),
+    Refresh { consent: Consent, fresh: bool },
+    Shutdown,
+}
+
+static REVOKED: AtomicBool = AtomicBool::new(false);
+
+struct BenchCtx {
+    started: Instant,
+    file: PathBuf,
+    demo: bool,
+    initial_build_ms: f64,
+    view: View,
+}
+
+thread_local! {
+    static WORKER_TX: RefCell<Option<Sender<WorkerCmd>>> = const { RefCell::new(None) };
+    static BENCH_CTX: RefCell<Option<BenchCtx>> = const { RefCell::new(None) };
+}
+
+/// Pide al hilo de trabajo que reconstruya la vista (sin bloquear la interfaz).
+pub(crate) fn request_refresh(fresh: bool) {
+    if REVOKED.load(Ordering::Relaxed) || app::is_bench() {
+        return;
+    }
+    let consent = app::consent();
+    if !consent.usage {
+        return;
+    }
+    WORKER_TX.with(|tx| {
+        if let Some(ref s) = *tx.borrow() {
+            let _ = s.send(WorkerCmd::Refresh { consent, fresh });
+        }
+    });
+}
+
+/// Detiene el hilo de trabajo para que no lea ni escriba cachés tras revocar o al cerrar.
+pub(crate) fn stop_worker() {
+    REVOKED.store(true, Ordering::Relaxed);
+    let tx = WORKER_TX.with(|t| t.borrow_mut().take());
+    if let Some(s) = tx {
+        let _ = s.send(WorkerCmd::Shutdown);
+    }
+}
+
+pub(crate) fn is_revoked() -> bool {
+    REVOKED.load(Ordering::Relaxed)
+}
+
+struct OwnedHandle(HANDLE);
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                CloseHandle(self.0);
+            }
+            self.0 = ptr::null_mut();
+        }
+    }
+}
 
 fn main() {
+    let started = Instant::now();
     let args: Vec<String> = std::env::args().collect();
 
     if let Some(pos) = args.iter().position(|a| a == "--gfx-test") {
@@ -74,5 +186,584 @@ fn main() {
         if model::dump(&mut claude, &mut gemini, &consent, &out_file).is_err() {
             std::process::exit(1);
         }
+        return;
+    }
+
+    let bench_file = args
+        .iter()
+        .position(|a| a == "--bench")
+        .and_then(|pos| args.get(pos + 1))
+        .map(PathBuf::from);
+    let demo = args.iter().any(|a| a == "--demo");
+    let at_startup = args.iter().any(|a| a == "--startup");
+    let is_bench = bench_file.is_some();
+
+    // Instancia única con mutex y evento auto-reset (sufijo Bench en modo medición).
+    let suffix = if is_bench { "Bench" } else { "" };
+    let wake_name = wide_str(OsStr::new(&format!(r"Local\AIQuotaBarShow{}", suffix)));
+    let mutex_name = wide_str(OsStr::new(&format!(r"Local\AIQuotaBar{}", suffix)));
+    let wake = OwnedHandle(unsafe { CreateEventW(ptr::null(), 0, 0, wake_name.as_ptr()) });
+    let _mutex = OwnedHandle(unsafe { CreateMutexW(ptr::null(), 1, mutex_name.as_ptr()) });
+    let already = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+    if already {
+        // Cede el foco y despierta a la instancia en ejecución para que pase al frente.
+        unsafe {
+            AllowSetForegroundWindow(ASFW_ANY);
+            if !wake.0.is_null() {
+                SetEvent(wake.0);
+            }
+        }
+        return;
+    }
+
+    let paths = Paths::resolve();
+    let consent = if is_bench && demo {
+        Consent::default()
+    } else {
+        let mut c = Consent::load(&paths);
+        if !c.usage {
+            if !is_bench {
+                Consent::revoke(&paths);
+            }
+            if !ask_consent(&Consent::notice_usage(&paths), false) {
+                return;
+            }
+            c.usage = true;
+            c.account = ask_consent(Consent::notice_account(), true);
+            c.plan = ask_consent(&Consent::notice_plan(&paths), true);
+            if gemini::detected(&paths) {
+                c.gemini = ask_consent(&Consent::notice_gemini(&paths), true);
+            }
+            if !is_bench {
+                let _ = c.save(&paths);
+            }
+        }
+        c
+    };
+
+    let mut settings = if is_bench {
+        // Copia en memoria: --bench nunca modifica los ajustes del usuario ni importa a disco.
+        let mut s = Settings::load(&paths.file("settings.json"));
+        s.hidden = false;
+        s.taskbar = false;
+        s.minimized = false;
+        s.style = "moderno".to_string();
+        s
+    } else {
+        let mut s = Settings::load_or_import(&paths);
+        if !at_startup && s.hidden {
+            s.hidden = false;
+        }
+        s
+    };
+    if is_bench && demo {
+        settings.set_theme("Turquesa");
+    }
+
+    app::init(settings, consent.clone(), is_bench);
+
+    let icc = INITCOMMONCONTROLSEX {
+        dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+        dwICC: ICC_WIN95_CLASSES | ICC_STANDARD_CLASSES,
+    };
+    unsafe {
+        InitCommonControlsEx(&icc);
+    }
+
+    let Ok(_gdip) = gfx::Token::start() else {
+        return;
+    };
+
+    if let Some(file) = bench_file {
+        let t_build = Instant::now();
+        let view = if demo {
+            demo_view()
+        } else if consent.usage {
+            let mut c = Claude::new(&paths);
+            let mut p = Plan::new(&paths);
+            let mut g = Gemini::new(&paths);
+            model::build(&paths, &mut c, &mut p, &mut g, &consent, false)
+        } else {
+            demo_view()
+        };
+        let initial_build_ms = t_build.elapsed().as_secs_f64() * 1000.0;
+
+        BENCH_CTX.with(|b| {
+            *b.borrow_mut() = Some(BenchCtx {
+                started,
+                file,
+                demo,
+                initial_build_ms,
+                view: view.clone(),
+            });
+        });
+
+        let hwnd = widget::create(Some(view), Some(run_bench));
+        if !hwnd.is_null() {
+            run_message_loop(wake.0);
+        }
+        widget::shutdown();
+        return;
+    }
+
+    let hwnd = widget::create(None, None);
+    if hwnd.is_null() {
+        return;
+    }
+
+    // Hilo único dueño de Claude, Plan y Gemini: la interfaz nunca se bloquea en disco, red ni `agy`.
+    start_worker(hwnd as isize, consent);
+    run_message_loop(wake.0);
+
+    stop_worker();
+    widget::shutdown();
+}
+
+fn ask_consent(notice: &str, optional: bool) -> bool {
+    let text = format!(
+        "{}\n\n¿Permitir?{}",
+        notice,
+        if optional { " (opcional)" } else { "" }
+    );
+    let text_w = wide_str(OsStr::new(&text));
+    let cap_w = wide_str(OsStr::new(APP_NAME));
+    unsafe {
+        MessageBoxW(
+            ptr::null_mut(),
+            text_w.as_ptr(),
+            cap_w.as_ptr(),
+            MB_YESNO | MB_ICONQUESTION,
+        ) == IDYES
+    }
+}
+
+fn start_worker(hwnd_raw: isize, initial_consent: Consent) {
+    let (tx, rx) = mpsc::channel::<WorkerCmd>();
+    let _ = tx.send(WorkerCmd::Initial(initial_consent));
+    WORKER_TX.with(|slot| *slot.borrow_mut() = Some(tx));
+
+    let _ = thread::Builder::new()
+        .name("data-worker".to_string())
+        .spawn(move || {
+            let paths = Paths::resolve();
+            let mut claude = Claude::new(&paths);
+            let mut plan = Plan::new(&paths);
+            let mut gemini = Gemini::new(&paths);
+
+            while let Ok(mut cmd) = rx.recv() {
+                // Fusiona peticiones acumuladas mientras se esperaba red o `agy`.
+                while let Ok(next) = rx.try_recv() {
+                    match next {
+                        WorkerCmd::Shutdown => return,
+                        WorkerCmd::Initial(c) => cmd = WorkerCmd::Initial(c),
+                        WorkerCmd::Refresh { consent, fresh } => {
+                            let prev_fresh = matches!(cmd, WorkerCmd::Refresh { fresh: true, .. });
+                            cmd = WorkerCmd::Refresh {
+                                consent,
+                                fresh: fresh || prev_fresh,
+                            };
+                        }
+                    }
+                }
+                if REVOKED.load(Ordering::Relaxed) {
+                    return;
+                }
+                match cmd {
+                    WorkerCmd::Shutdown => return,
+                    WorkerCmd::Initial(consent) => {
+                        if !consent.usage {
+                            continue;
+                        }
+                        // Primera vista solo desde cachés locales, luego la consulta completa.
+                        let cached =
+                            model::build_cached(&paths, &mut claude, &mut plan, &mut gemini, &consent);
+                        post_view(hwnd_raw, cached);
+                        if REVOKED.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        let full =
+                            model::build(&paths, &mut claude, &mut plan, &mut gemini, &consent, false);
+                        post_view(hwnd_raw, full);
+                    }
+                    WorkerCmd::Refresh { consent, fresh } => {
+                        if !consent.usage {
+                            continue;
+                        }
+                        let view =
+                            model::build(&paths, &mut claude, &mut plan, &mut gemini, &consent, fresh);
+                        post_view(hwnd_raw, view);
+                    }
+                }
+            }
+        });
+}
+
+fn post_view(hwnd_raw: isize, view: View) {
+    let ptr = Box::into_raw(Box::new(view));
+    let ok = unsafe { PostMessageW(hwnd_raw as HWND, widget::WM_APP_VIEW, 0, ptr as LPARAM) };
+    if ok == 0 {
+        unsafe {
+            drop(Box::from_raw(ptr));
+        }
+    }
+}
+
+fn run_message_loop(wake_handle: HANDLE) {
+    let mut msg: MSG = unsafe { std::mem::zeroed() };
+    loop {
+        while unsafe { PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
+            if msg.message == WM_QUIT {
+                return;
+            }
+            unsafe {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        if wake_handle.is_null() {
+            unsafe {
+                MsgWaitForMultipleObjects(0, ptr::null(), 0, INFINITE, QS_ALLINPUT);
+            }
+        } else {
+            let res = unsafe {
+                MsgWaitForMultipleObjects(1, &wake_handle, 0, INFINITE, QS_ALLINPUT)
+            };
+            if res == WAIT_OBJECT_0 {
+                widget::show_front();
+            }
+        }
+    }
+}
+
+// --- Modo medición (--bench <archivo> [--demo]) ---
+
+fn run_bench() {
+    let Some(ctx) = BENCH_CTX.with(|b| b.borrow_mut().take()) else {
+        return;
+    };
+    let first_paint_ms = ctx.started.elapsed().as_secs_f64() * 1000.0;
+
+    let paths = Paths::resolve();
+    let consent = app::consent();
+    let mut claude = Claude::new(&paths);
+    let mut plan = Plan::new(&paths);
+    let mut gemini = Gemini::new(&paths);
+
+    // 5 refrescos completos
+    let mut refresh_times = Vec::with_capacity(5);
+    let mut last_view = ctx.view;
+    for _ in 0..5 {
+        let sw = Instant::now();
+        last_view = if ctx.demo || !consent.usage {
+            demo_view()
+        } else {
+            model::build(&paths, &mut claude, &mut plan, &mut gemini, &consent, false)
+        };
+        widget::set_view(last_view.clone());
+        widget::force_paint();
+        refresh_times.push(sw.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    // Captura del estilo moderno antes de tocar colores
+    let _ = widget::render_snapshot().save_png(&bench_sibling(&ctx.file, "-moderno.png"));
+
+    // Medición de un cambio de color (restaurando después el tema original)
+    let orig = app::settings();
+    let sw_col = Instant::now();
+    app::change(|s| s.set_color("bar", "#E91E63"));
+    widget::force_paint();
+    let color_ms = sw_col.elapsed().as_secs_f64() * 1000.0;
+    app::change(|s| *s = orig);
+
+    // Captura del estilo clásico
+    let sw_style = Instant::now();
+    app::change(|s| s.style = "clasico".to_string());
+    widget::force_paint();
+    let style_ms = sw_style.elapsed().as_secs_f64() * 1000.0;
+    let _ = widget::render_snapshot().save_png(&bench_sibling(&ctx.file, "-clasico.png"));
+
+    // Captura minimizada
+    app::change(|s| {
+        s.style = "moderno".to_string();
+        s.minimized = true;
+    });
+    widget::force_paint();
+    let _ = widget::render_snapshot().save_png(&bench_sibling(&ctx.file, "-mini.png"));
+
+    // Vuelve a modo normal para el reposo de 3 s
+    app::change(|s| s.minimized = false);
+    widget::force_paint();
+
+    // Capturas de la tira fuera de pantalla (oscura #202020 y clara #F3F3F3)
+    let scale = widget::current_scale();
+    let _ = strip::render_offscreen(
+        &last_view,
+        true,
+        Color::from_hex("#202020").unwrap(),
+        scale,
+    )
+    .save_png(&bench_sibling(&ctx.file, "-tira-oscura.png"));
+    let _ = strip::render_offscreen(
+        &last_view,
+        false,
+        Color::from_hex("#F3F3F3").unwrap(),
+        scale,
+    )
+    .save_png(&bench_sibling(&ctx.file, "-tira-clara.png"));
+
+    // Capturas de las 4 páginas de Ajustes
+    for p in 0..4usize {
+        let bmp = settings_ui::render_page(p, scale);
+        let _ = bmp.save_png(&bench_sibling(&ctx.file, &format!("-ajustes{}.png", p)));
+    }
+
+    // 3 s en reposo bombeando mensajes para medir memoria en estado estable
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut msg: MSG = unsafe { std::mem::zeroed() };
+    loop {
+        while unsafe { PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
+            if msg.message == WM_QUIT {
+                break;
+            }
+            unsafe {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let rem = (deadline - now).as_millis().min(50) as u32;
+        unsafe {
+            MsgWaitForMultipleObjects(0, ptr::null(), 0, rem, QS_ALLINPUT);
+        }
+    }
+
+    let (ws_mb, priv_mb) = query_memory_mb();
+    let cpu_ms = query_cpu_ms();
+
+    let refresh_csv = refresh_times
+        .iter()
+        .map(|t| format!("{:.1}", t))
+        .collect::<Vec<_>>()
+        .join(",");
+    let report = format!(
+        "primer_dibujo_ms={:.1}\narmar_vista_inicial_ms={:.1}\nactualizar_ms={}\ncambiar_color_ms={:.2}\ncambiar_estilo_ms={:.2}\nmemoria_ws_mb={:.1}\nmemoria_privada_mb={:.1}\ncpu_total_ms={:.0}\n",
+        first_paint_ms,
+        ctx.initial_build_ms,
+        refresh_csv,
+        color_ms,
+        style_ms,
+        ws_mb,
+        priv_mb,
+        cpu_ms,
+    );
+    if let Some(parent) = ctx.file.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = fs::create_dir_all(parent);
+        }
+    }
+    let _ = fs::write(&ctx.file, report);
+
+    let h = widget::hwnd();
+    if !h.is_null() {
+        unsafe {
+            PostMessageW(h, WM_CLOSE, 0, 0);
+        }
+    }
+}
+
+fn bench_sibling(base: &Path, suffix: &str) -> PathBuf {
+    let mut os = OsString::from(base.as_os_str());
+    os.push(suffix);
+    PathBuf::from(os)
+}
+
+fn query_memory_mb() -> (f64, f64) {
+    let mut pmc: PROCESS_MEMORY_COUNTERS_EX = unsafe { std::mem::zeroed() };
+    pmc.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+    let ok = unsafe {
+        K32GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            &mut pmc as *mut PROCESS_MEMORY_COUNTERS_EX as *mut PROCESS_MEMORY_COUNTERS,
+            pmc.cb,
+        )
+    };
+    if ok != 0 {
+        (
+            pmc.WorkingSetSize as f64 / 1_048_576.0,
+            pmc.PrivateUsage as f64 / 1_048_576.0,
+        )
+    } else {
+        (0.0, 0.0)
+    }
+}
+
+fn query_cpu_ms() -> f64 {
+    let mut create = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let mut exit = create;
+    let mut kernel = create;
+    let mut user = create;
+    let ok = unsafe {
+        GetProcessTimes(
+            GetCurrentProcess(),
+            &mut create,
+            &mut exit,
+            &mut kernel,
+            &mut user,
+        )
+    };
+    if ok == 0 {
+        return 0.0;
+    }
+    let to_u64 = |ft: FILETIME| ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64);
+    (to_u64(kernel).saturating_add(to_u64(user))) as f64 / 10_000.0
+}
+
+/// Vista fija para `--bench --demo`: Claude 59%/67%, Gemini 7%/3%, una nota de aviso y una fila al 100%.
+fn demo_view() -> View {
+    let providers = vec![
+        Provider {
+            name: "Claude".to_string(),
+            today: Some("hoy 33.9M".to_string()),
+            rows: vec![
+                Row {
+                    label: "5 horas".to_string(),
+                    short: "5h",
+                    pct: Some(59.0),
+                    level: Level::Ok,
+                    right: "en 0h 26m".to_string(),
+                    hint: "Reinicia jue 02:33 · usados en este PC 12.4M · quedan ~8.6M".to_string(),
+                },
+                Row {
+                    label: "Semana".to_string(),
+                    short: "Sem",
+                    pct: Some(67.0),
+                    level: Level::Warn,
+                    right: "en 3 d".to_string(),
+                    hint: "Reinicia dom 23:00 · usados en este PC 142.8M · quedan ~70.3M"
+                        .to_string(),
+                },
+            ],
+            note: None,
+            warn: false,
+            hint: Some("usuario@ejemplo.com".to_string()),
+        },
+        Provider {
+            name: "Gemini".to_string(),
+            today: Some("hoy 1.2M".to_string()),
+            rows: vec![
+                Row {
+                    label: "5 horas".to_string(),
+                    short: "5h",
+                    pct: Some(7.0),
+                    level: Level::Ok,
+                    right: "en 3h 52m".to_string(),
+                    hint: "Reinicia jue 06:00 · usados en este PC 1.2M · quedan ~15.9M".to_string(),
+                },
+                Row {
+                    label: "Semana".to_string(),
+                    short: "Sem",
+                    pct: Some(3.0),
+                    level: Level::Ok,
+                    right: "en 6 d".to_string(),
+                    hint: "Reinicia mié 00:00 · usados en este PC 4.8M · quedan ~155.2M".to_string(),
+                },
+            ],
+            note: Some("de hace 12 min · agy tardó demasiado en responder".to_string()),
+            warn: true,
+            hint: None,
+        },
+        Provider {
+            name: "Claude y GPT (Antigravity)".to_string(),
+            today: None,
+            rows: vec![
+                Row {
+                    label: "5 horas".to_string(),
+                    short: "5h",
+                    pct: Some(100.0),
+                    level: Level::Bad,
+                    right: "en 1h 15m".to_string(),
+                    hint: "Reinicia jue 03:22".to_string(),
+                },
+                Row {
+                    label: "Semana".to_string(),
+                    short: "Sem",
+                    pct: Some(42.0),
+                    level: Level::Ok,
+                    right: "en 5 d".to_string(),
+                    hint: "Reinicia mar 00:00".to_string(),
+                },
+            ],
+            note: None,
+            warn: false,
+            hint: None,
+        },
+    ];
+
+    let local = vec![
+        LocalRow {
+            label: "Sesión".to_string(),
+            total: "12.4M".to_string(),
+            avg: "18.2M".to_string(),
+            pct: "68%".to_string(),
+            level: Level::Ok,
+            output: "84.2K".to_string(),
+            avg_output: "112.5K".to_string(),
+            hint: "Output 84.2K · prom 112.5K".to_string(),
+        },
+        LocalRow {
+            label: "Hoy".to_string(),
+            total: "33.9M".to_string(),
+            avg: "38.1M".to_string(),
+            pct: "89%".to_string(),
+            level: Level::Warn,
+            output: "210.4K".to_string(),
+            avg_output: "240.1K".to_string(),
+            hint: "Output 210.4K · prom 240.1K".to_string(),
+        },
+        LocalRow {
+            label: "Semana".to_string(),
+            total: "182.4M".to_string(),
+            avg: "154M".to_string(),
+            pct: "118%".to_string(),
+            level: Level::Bad,
+            output: "1.1M".to_string(),
+            avg_output: "920.5K".to_string(),
+            hint: "Output 1.1M · prom 920.5K".to_string(),
+        },
+    ];
+
+    let strip = vec![
+        Strip {
+            name: "Claude".to_string(),
+            cells: vec![
+                ("5h".to_string(), "59%".to_string(), Level::Ok),
+                ("Sem".to_string(), "67%".to_string(), Level::Warn),
+            ],
+        },
+        Strip {
+            name: "Gemini".to_string(),
+            cells: vec![
+                ("5h".to_string(), "7%".to_string(), Level::Ok),
+                ("Sem".to_string(), "3%".to_string(), Level::Ok),
+            ],
+        },
+    ];
+
+    View {
+        providers,
+        local,
+        context: Some("Contexto 120.1K".to_string()),
+        footer: "act. 01:33".to_string(),
+        mini: "Claude 59% · Gemini 7%".to_string(),
+        mini_pct: String::new(),
+        mini_level: Level::Ok,
+        tray: "Claude 59% · Gemini 7%".to_string(),
+        strip,
     }
 }
