@@ -1,6 +1,6 @@
 // Límites de Gemini vía `agy usage --json` y contadores locales desde las bases SQLite de Antigravity.
 use std::collections::{HashMap, HashSet};
-use std::ffi::{c_char, c_int, c_void, CString};
+use std::ffi::{c_char, c_int, c_void, CString, OsStr};
 use std::fs;
 use std::io::Read;
 use std::os::windows::process::CommandExt;
@@ -329,15 +329,25 @@ pub fn detected(paths: &Paths) -> bool {
 }
 
 pub fn find_agy() -> Option<PathBuf> {
-    if let Some(paths) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&paths) {
+    let path = std::env::var_os("PATH");
+    let local = std::env::var_os("LOCALAPPDATA");
+    find_agy_in(path.as_deref(), local.as_deref())
+}
+
+fn find_agy_in(path_env: Option<&OsStr>, local_appdata: Option<&OsStr>) -> Option<PathBuf> {
+    if let Some(paths) = path_env {
+        for dir in std::env::split_paths(paths) {
+            // Ignora entradas relativas en PATH para no ejecutar binarios del directorio actual.
+            if !dir.is_absolute() {
+                continue;
+            }
             let cand = dir.join("agy.exe");
             if cand.is_file() {
                 return Some(cand);
             }
         }
     }
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+    if let Some(local) = local_appdata.filter(|v| !v.is_empty()) {
         let cand = PathBuf::from(local).join("agy").join("bin").join("agy.exe");
         if cand.is_file() {
             return Some(cand);
@@ -799,5 +809,11 @@ mod tests {
         assert_eq!(b5.used_pct, 100.0);
         assert!(b5.reset_at.is_some());
         assert!(lim.gemini_weekly.is_none());
+    }
+
+    #[test]
+    fn find_agy_ignores_relative_path_entries() {
+        let rel = std::ffi::OsString::from(".;sub\\dir");
+        assert_eq!(find_agy_in(Some(&rel), None), None);
     }
 }

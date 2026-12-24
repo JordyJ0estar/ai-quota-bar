@@ -29,8 +29,9 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process::Child;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -74,7 +75,7 @@ use config::{Consent, Paths, Settings, Startup};
 use gemini::Gemini;
 use gfx::Color;
 use model::{Level, LocalRow, Provider, Row, Show, Strip, StripCell, View};
-use plan::{NeedsSession, Plan};
+use plan::{NeedsSession, Plan, RenewDecision, RenewResult};
 use tray::APP_NAME;
 use util::wide_str;
 
@@ -97,6 +98,7 @@ enum WorkerCmd {
 }
 
 struct PendingLogin {
+    child: Child,
     cred_dir: PathBuf,
     initial_mtime: Option<SystemTime>,
     deadline: Instant,
@@ -105,10 +107,18 @@ struct PendingLogin {
     show: Show,
 }
 
+// Bits de política de Claude sincronizados desde el hilo de interfaz: 0=usage, 1=account, 2=plan, 3=show_claude.
+const POL_USAGE: u8 = 1 << 0;
+const POL_ACCOUNT: u8 = 1 << 1;
+const POL_PLAN: u8 = 1 << 2;
+const POL_CLAUDE: u8 = 1 << 3;
+
 // REVOKED lo pone solo app::revoke (no se guardan ajustes); STOPPED, el cierre normal del hilo de trabajo.
 static REVOKED: AtomicBool = AtomicBool::new(false);
 static STOPPED: AtomicBool = AtomicBool::new(false);
 static REACTIVATING: AtomicBool = AtomicBool::new(false);
+static POLICY_BITS: AtomicU8 = AtomicU8::new(0);
+static POLICY_GEN: AtomicU64 = AtomicU64::new(0);
 
 struct BenchCtx {
     started: Instant,
@@ -133,8 +143,32 @@ pub(crate) fn show_now() -> Show {
     }
 }
 
+/// Sincroniza permisos y visibilidad de Claude desde la UI; incrementa la generación si cambian.
+pub(crate) fn sync_policy() {
+    let c = app::consent();
+    let s = show_now();
+    let next = (if c.usage { POL_USAGE } else { 0 })
+        | (if c.account { POL_ACCOUNT } else { 0 })
+        | (if c.plan { POL_PLAN } else { 0 })
+        | (if s.claude { POL_CLAUDE } else { 0 });
+    let prev = POLICY_BITS.swap(next, Ordering::AcqRel);
+    if next != prev {
+        POLICY_GEN.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+fn plan_permitted() -> bool {
+    let bits = POLICY_BITS.load(Ordering::Acquire);
+    (bits & (POL_USAGE | POL_PLAN)) == (POL_USAGE | POL_PLAN)
+}
+
+fn account_permitted() -> bool {
+    (POLICY_BITS.load(Ordering::Acquire) & POL_ACCOUNT) != 0
+}
+
 /// Pide al hilo de trabajo que reconstruya la vista (sin bloquear la interfaz).
 pub(crate) fn request_refresh(fresh: bool) {
+    sync_policy();
     if REVOKED.load(Ordering::Relaxed) || app::is_bench() {
         return;
     }
@@ -156,6 +190,7 @@ pub(crate) fn request_refresh(fresh: bool) {
 
 /// Tras cambiar qué IA se ve: primero la vista de cachés (inmediata) y luego la consulta completa.
 pub(crate) fn request_reload() {
+    sync_policy();
     if REVOKED.load(Ordering::Relaxed) || app::is_bench() {
         return;
     }
@@ -174,6 +209,7 @@ pub(crate) fn request_reload() {
 
 /// Pide al hilo de trabajo reactivar la sesión de Claude (solo tras clic del usuario).
 pub(crate) fn request_reactivate() {
+    sync_policy();
     if REVOKED.load(Ordering::Relaxed) || app::is_bench() {
         return;
     }
@@ -201,6 +237,8 @@ pub(crate) fn request_reactivate() {
 /// Detiene el hilo de trabajo para que no lea ni escriba cachés tras revocar o al cerrar.
 pub(crate) fn stop_worker() {
     STOPPED.store(true, Ordering::Relaxed);
+    POLICY_BITS.store(0, Ordering::Release);
+    POLICY_GEN.fetch_add(1, Ordering::AcqRel);
     let tx = WORKER_TX.with(|t| t.borrow_mut().take());
     if let Some(s) = tx {
         let _ = s.send(WorkerCmd::Shutdown);
@@ -209,6 +247,8 @@ pub(crate) fn stop_worker() {
 
 pub(crate) fn mark_revoked() {
     REVOKED.store(true, Ordering::Relaxed);
+    POLICY_BITS.store(0, Ordering::Release);
+    POLICY_GEN.fetch_add(1, Ordering::AcqRel);
 }
 
 pub(crate) fn is_revoked() -> bool {
@@ -356,6 +396,7 @@ fn main() {
     }
 
     app::init(settings, consent.clone(), is_bench);
+    sync_policy();
 
     let icc = INITCOMMONCONTROLSEX {
         dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
@@ -477,67 +518,111 @@ fn handle_reactivate(
     show: Show,
     pending_login: &mut Option<PendingLogin>,
 ) {
-    if !consent.usage || !consent.plan || !show.claude {
-        *pending_login = None;
+    // Nunca abre una segunda consola de inicio de sesión si ya hay una vigilancia activa.
+    if pending_login.is_some() {
+        return;
+    }
+    let start_gen = POLICY_GEN.load(Ordering::Acquire);
+    let cancelled = || {
+        worker_off()
+            || !plan_permitted()
+            || (POLICY_BITS.load(Ordering::Acquire) & POL_CLAUDE) == 0
+            || POLICY_GEN.load(Ordering::Acquire) != start_gen
+    };
+
+    if !consent.usage || !consent.plan || !show.claude || cancelled() {
         REACTIVATING.store(false, Ordering::Release);
-        if consent.usage {
+        if !worker_off() && consent.usage && (!consent.plan || !show.claude) {
             let view = model::build(paths, claude, plan, gemini, &consent, show, false);
             post_view(hwnd_raw, view);
         }
         return;
     }
     plan.load_cached(consent.account);
-    let Some(need) = plan.needs_session() else {
-        *pending_login = None;
+    if plan.needs_session().is_none() {
         REACTIVATING.store(false, Ordering::Release);
         return;
-    };
+    }
 
     let mut progress = model::build_cached(paths, claude, plan, gemini, &consent, show);
     set_reactivating_note(&mut progress);
     post_view(hwnd_raw, progress);
 
-    let Some(exe) = plan::find_claude() else {
-        plan.set_not_installed();
-        *pending_login = None;
+    // Antes de lanzar Claude Code, consulta una vez por si la sesión ya volvió a ser válida.
+    plan.fetch_now_if(consent.account, cancelled);
+    if cancelled() {
+        REACTIVATING.store(false, Ordering::Release);
+        return;
+    }
+    let Some(need) = plan.needs_session() else {
         REACTIVATING.store(false, Ordering::Release);
         let view = model::build_cached(paths, claude, plan, gemini, &consent, show);
         post_view(hwnd_raw, view);
         return;
     };
 
+    let Some(exe) = plan::find_claude() else {
+        if !cancelled() {
+            plan.set_renew_error(plan::CLAUDE_NOT_INSTALLED_ERR, None);
+            let view = model::build_cached(paths, claude, plan, gemini, &consent, show);
+            post_view(hwnd_raw, view);
+        }
+        REACTIVATING.store(false, Ordering::Release);
+        return;
+    };
+
     if need == NeedsSession::Renew {
-        if let Err(io::ErrorKind::NotFound) = plan::run_renew(&exe, worker_off) {
-            plan.set_not_installed();
-            *pending_login = None;
-            REACTIVATING.store(false, Ordering::Release);
-            let view = model::build_cached(paths, claude, plan, gemini, &consent, show);
-            post_view(hwnd_raw, view);
-            return;
+        let mut renew_res = plan::run_renew(&exe, cancelled);
+        if renew_res == RenewResult::Failed && !cancelled() && !plan::api_reachable() {
+            renew_res = RenewResult::Timeout;
         }
-        if worker_off() {
+        if cancelled() {
             REACTIVATING.store(false, Ordering::Release);
             return;
         }
-        plan.fetch_now(consent.account);
-        if worker_off() {
-            REACTIVATING.store(false, Ordering::Release);
-            return;
+        if renew_res != RenewResult::NotFound {
+            plan.fetch_now_if(consent.account, cancelled);
         }
-        if plan.needs_session().is_none() {
-            *pending_login = None;
-            REACTIVATING.store(false, Ordering::Release);
-            let view = model::build_cached(paths, claude, plan, gemini, &consent, show);
-            post_view(hwnd_raw, view);
-            return;
+        match plan::decide_after_renew(
+            renew_res,
+            plan.needs_session(),
+            plan.last_err_kind(),
+            cancelled(),
+        ) {
+            RenewDecision::Nothing => {
+                REACTIVATING.store(false, Ordering::Release);
+                return;
+            }
+            RenewDecision::Done => {
+                REACTIVATING.store(false, Ordering::Release);
+                let view = model::build_cached(paths, claude, plan, gemini, &consent, show);
+                post_view(hwnd_raw, view);
+                return;
+            }
+            RenewDecision::ShowError { msg, action } => {
+                plan.set_renew_error(msg, action);
+                REACTIVATING.store(false, Ordering::Release);
+                let view = model::build_cached(paths, claude, plan, gemini, &consent, show);
+                post_view(hwnd_raw, view);
+                return;
+            }
+            RenewDecision::OpenLogin => {}
         }
+    }
+
+    if cancelled() || pending_login.is_some() {
+        if pending_login.is_none() {
+            REACTIVATING.store(false, Ordering::Release);
+        }
+        return;
     }
 
     let initial_mtime = plan::credentials_mtime(&paths.claude_dir);
     match plan::spawn_login(&exe) {
-        Ok(()) => {
+        Ok(child) => {
             let now_i = Instant::now();
             *pending_login = Some(PendingLogin {
+                child,
                 cred_dir: paths.claude_dir.clone(),
                 initial_mtime,
                 deadline: now_i + LOGIN_TIMEOUT,
@@ -547,17 +632,19 @@ fn handle_reactivate(
             });
         }
         Err(io::ErrorKind::NotFound) => {
-            plan.set_not_installed();
-            *pending_login = None;
+            if !cancelled() {
+                plan.set_renew_error(plan::CLAUDE_NOT_INSTALLED_ERR, None);
+                let view = model::build_cached(paths, claude, plan, gemini, &consent, show);
+                post_view(hwnd_raw, view);
+            }
             REACTIVATING.store(false, Ordering::Release);
-            let view = model::build_cached(paths, claude, plan, gemini, &consent, show);
-            post_view(hwnd_raw, view);
         }
         Err(_) => {
-            *pending_login = None;
             REACTIVATING.store(false, Ordering::Release);
-            let view = model::build_cached(paths, claude, plan, gemini, &consent, show);
-            post_view(hwnd_raw, view);
+            if !cancelled() {
+                let view = model::build_cached(paths, claude, plan, gemini, &consent, show);
+                post_view(hwnd_raw, view);
+            }
         }
     }
 }
@@ -607,16 +694,18 @@ fn start_worker(hwnd_raw: isize, initial_consent: Consent, initial_show: Show) {
                         WorkerCmd::Shutdown => break,
                         WorkerCmd::Initial(consent, show, fresh) => {
                             if !consent.usage {
+                                pending_login = None;
+                                REACTIVATING.store(false, Ordering::Release);
                                 continue;
                             }
-                            if !consent.plan || !show.claude {
+                            if !consent.plan {
                                 pending_login = None;
                                 REACTIVATING.store(false, Ordering::Release);
                             }
                             let mut cached = model::build_cached(
                                 &paths, &mut claude, &mut plan, &mut gemini, &consent, show,
                             );
-                            if pending_login.is_some() && plan.needs_session().is_some() {
+                            if pending_login.is_some() && !plan.has_valid_session() {
                                 set_reactivating_note(&mut cached);
                             }
                             post_view(hwnd_raw, cached);
@@ -627,9 +716,9 @@ fn start_worker(hwnd_raw: isize, initial_consent: Consent, initial_show: Show) {
                                 &paths, &mut claude, &mut plan, &mut gemini, &consent, show, fresh,
                             );
                             if let Some(ref mut pl) = pending_login {
-                                pl.consent = consent;
+                                pl.consent = consent.clone();
                                 pl.show = show;
-                                if fresh || plan.needs_session().is_none() {
+                                if plan.has_valid_session() {
                                     pending_login = None;
                                     REACTIVATING.store(false, Ordering::Release);
                                 } else {
@@ -644,17 +733,22 @@ fn start_worker(hwnd_raw: isize, initial_consent: Consent, initial_show: Show) {
                             fresh,
                         } => {
                             if !consent.usage {
+                                pending_login = None;
+                                REACTIVATING.store(false, Ordering::Release);
                                 continue;
                             }
-                            if !consent.plan || !show.claude {
+                            // Un refresco manual u otro permiso no corta la vigilancia: solo quitar `plan`.
+                            if !consent.plan {
                                 pending_login = None;
                                 REACTIVATING.store(false, Ordering::Release);
                             }
-                            if fresh {
+                            if fresh && show.claude {
                                 if let Some(ref pl) = pending_login {
                                     let m = plan::credentials_mtime(&pl.cred_dir);
                                     if m.is_some() && m != pl.initial_mtime {
-                                        plan.fetch_now(consent.account);
+                                        plan.fetch_now_if(account_permitted(), || {
+                                            worker_off() || !plan_permitted()
+                                        });
                                     }
                                 }
                             }
@@ -662,10 +756,34 @@ fn start_worker(hwnd_raw: isize, initial_consent: Consent, initial_show: Show) {
                                 &paths, &mut claude, &mut plan, &mut gemini, &consent, show, fresh,
                             );
                             if let Some(ref mut pl) = pending_login {
-                                pl.consent = consent;
+                                pl.consent = consent.clone();
                                 pl.show = show;
-                                if fresh || plan.needs_session().is_none() {
+                                let child_ended = !matches!(pl.child.try_wait(), Ok(None));
+                                if plan.has_valid_session() {
                                     pending_login = None;
+                                    REACTIVATING.store(false, Ordering::Release);
+                                } else if child_ended {
+                                    let pl = pending_login.take().unwrap();
+                                    if pl.consent.usage
+                                        && pl.consent.plan
+                                        && pl.show.claude
+                                        && plan_permitted()
+                                    {
+                                        plan.fetch_now_if(account_permitted(), || {
+                                            worker_off() || !plan_permitted()
+                                        });
+                                        if worker_off() {
+                                            break;
+                                        }
+                                        view = model::build_cached(
+                                            &paths,
+                                            &mut claude,
+                                            &mut plan,
+                                            &mut gemini,
+                                            &pl.consent,
+                                            pl.show,
+                                        );
+                                    }
                                     REACTIVATING.store(false, Ordering::Release);
                                 } else {
                                     set_reactivating_note(&mut view);
@@ -692,31 +810,53 @@ fn start_worker(hwnd_raw: isize, initial_consent: Consent, initial_show: Show) {
                     continue;
                 }
 
-                // Espera de login sin bloquear refrescos: revisa mtime cada 5 s hasta 5 min.
+                // Espera de login sin bloquear refrescos: revisa proceso y mtime cada 5 s hasta 5 min.
+                if !plan_permitted() {
+                    pending_login = None;
+                    REACTIVATING.store(false, Ordering::Release);
+                    continue;
+                }
                 if let Some(pl) = pending_login.as_mut() {
                     let now_i = Instant::now();
+                    let child_ended = !matches!(pl.child.try_wait(), Ok(None));
                     let cur_mtime = plan::credentials_mtime(&pl.cred_dir);
-                    if cur_mtime.is_some() && cur_mtime != pl.initial_mtime {
-                        let pl = pending_login.take().unwrap();
-                        if pl.consent.usage && pl.consent.plan && pl.show.claude {
-                            plan.fetch_now(pl.consent.account);
+                    let mtime_changed = cur_mtime.is_some() && cur_mtime != pl.initial_mtime;
+                    let timed_out = now_i >= pl.deadline;
+
+                    if mtime_changed || child_ended {
+                        if pl.consent.usage && pl.consent.plan && pl.show.claude && plan_permitted()
+                        {
+                            plan.fetch_now_if(account_permitted(), || {
+                                worker_off() || !plan_permitted()
+                            });
                             if worker_off() {
                                 break;
                             }
-                            REACTIVATING.store(false, Ordering::Release);
-                            let view = model::build_cached(
-                                &paths,
-                                &mut claude,
-                                &mut plan,
-                                &mut gemini,
-                                &pl.consent,
-                                pl.show,
-                            );
-                            post_view(hwnd_raw, view);
-                        } else {
-                            REACTIVATING.store(false, Ordering::Release);
+                            if !plan_permitted() {
+                                pending_login = None;
+                                REACTIVATING.store(false, Ordering::Release);
+                                continue;
+                            }
                         }
-                    } else if now_i >= pl.deadline {
+                        if plan.has_valid_session() || child_ended || timed_out {
+                            let pl = pending_login.take().unwrap();
+                            REACTIVATING.store(false, Ordering::Release);
+                            if pl.consent.usage {
+                                let view = model::build_cached(
+                                    &paths,
+                                    &mut claude,
+                                    &mut plan,
+                                    &mut gemini,
+                                    &pl.consent,
+                                    pl.show,
+                                );
+                                post_view(hwnd_raw, view);
+                            }
+                        } else {
+                            pl.initial_mtime = cur_mtime;
+                            pl.next_check = now_i + LOGIN_POLL;
+                        }
+                    } else if timed_out {
                         let pl = pending_login.take().unwrap();
                         REACTIVATING.store(false, Ordering::Release);
                         if pl.consent.usage {

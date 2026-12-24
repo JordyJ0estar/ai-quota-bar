@@ -2,14 +2,18 @@
 use std::ffi::{c_void, OsStr};
 use std::fs;
 use std::io;
+use std::mem::{size_of, zeroed};
+use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::ptr;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::Networking::WinHttp::{
     WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
     WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
@@ -32,12 +36,193 @@ const API_HOST: &str = "api.anthropic.com";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
 const RENEW_TIMEOUT: Duration = Duration::from_secs(60);
-const STRIP_ENV: [&str; 4] = [
+const RENEW_POLL: Duration = Duration::from_millis(100);
+const JOB_OBJECT_EXTENDED_LIMIT_INFO: u32 = 9;
+const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+pub const RENEW_CONN_ERR: &str = "no se pudo renovar la sesión, revisa tu conexión";
+pub const CLAUDE_NOT_INSTALLED_ERR: &str = "Claude Code no está instalado";
+const STRIP_ENV: [&str; 8] = [
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
     "ANTHROPIC_BASE_URL",
     "CLAUDECODE",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_OAUTH_TOKEN",
 ];
+
+// APIs de Job Object en kernel32 (evita activar más features de windows-sys).
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateJobObjectW(attrs: *const c_void, name: *const u16) -> HANDLE;
+    fn SetInformationJobObject(
+        job: HANDLE,
+        info_class: u32,
+        info: *const c_void,
+        info_len: u32,
+    ) -> i32;
+    fn AssignProcessToJobObject(job: HANDLE, process: HANDLE) -> i32;
+    fn TerminateJobObject(job: HANDLE, exit_code: u32) -> i32;
+}
+
+#[repr(C)]
+struct JobBasicLimitInfo {
+    per_process_user_time_limit: i64,
+    per_job_user_time_limit: i64,
+    limit_flags: u32,
+    minimum_working_set_size: usize,
+    maximum_working_set_size: usize,
+    active_process_limit: u32,
+    affinity: usize,
+    priority_class: u32,
+    scheduling_class: u32,
+}
+
+#[repr(C)]
+struct IoCounters {
+    read_op: u64,
+    write_op: u64,
+    other_op: u64,
+    read_bytes: u64,
+    write_bytes: u64,
+    other_bytes: u64,
+}
+
+#[repr(C)]
+struct JobExtendedLimitInfo {
+    basic: JobBasicLimitInfo,
+    io: IoCounters,
+    process_memory_limit: usize,
+    job_memory_limit: usize,
+    peak_process_memory_used: usize,
+    peak_job_memory_used: usize,
+}
+
+/// Job Object con KILL_ON_JOB_CLOSE para matar `claude.cmd` y su hijo `node.exe` al cerrar o cancelar.
+struct KillOnCloseJob(HANDLE);
+
+impl KillOnCloseJob {
+    fn new() -> Option<Self> {
+        let h = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
+        if h.is_null() {
+            return None;
+        }
+        let job = Self(h);
+        let mut info: JobExtendedLimitInfo = unsafe { zeroed() };
+        info.basic.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let ok = unsafe {
+            SetInformationJobObject(
+                job.0,
+                JOB_OBJECT_EXTENDED_LIMIT_INFO,
+                &info as *const JobExtendedLimitInfo as *const c_void,
+                size_of::<JobExtendedLimitInfo>() as u32,
+            )
+        };
+        if ok == 0 { None } else { Some(job) }
+    }
+
+    fn assign(&self, child: &Child) -> bool {
+        unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle() as HANDLE) != 0 }
+    }
+
+    fn terminate(&self) {
+        unsafe {
+            TerminateJobObject(self.0, 1);
+        }
+    }
+}
+
+impl Drop for KillOnCloseJob {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                CloseHandle(self.0);
+            }
+            self.0 = ptr::null_mut();
+        }
+    }
+}
+
+/// Resultado de ejecutar `claude -p ok` para renovar la sesión.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenewResult {
+    Ok,
+    NotFound,
+    Failed,
+    Timeout,
+}
+
+/// Clasificación del último resultado de consulta de límites.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueryErrKind {
+    None,
+    Session,
+    RateLimited,
+    Network,
+    Other,
+}
+
+/// Decisión tras intentar renovar y consultar los límites.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenewDecision {
+    Done,
+    ShowError {
+        msg: &'static str,
+        action: Option<NeedsSession>,
+    },
+    OpenLogin,
+    Nothing,
+}
+
+/// Verdadero si se puede conectar con la API. Sin red, `claude` puede fallar enseguida y no debe abrir el login.
+pub fn api_reachable() -> bool {
+    use std::net::{TcpStream, ToSocketAddrs};
+    (API_HOST, 443)
+        .to_socket_addrs()
+        .is_ok_and(|mut a| a.any(|s| TcpStream::connect_timeout(&s, Duration::from_secs(4)).is_ok()))
+}
+
+/// Lógica pura de decisión tras `run_renew` + `fetch_now`.
+pub fn decide_after_renew(
+    renew: RenewResult,
+    needs_session: Option<NeedsSession>,
+    query_err: QueryErrKind,
+    cancelled: bool,
+) -> RenewDecision {
+    if cancelled {
+        return RenewDecision::Nothing;
+    }
+    if renew == RenewResult::NotFound {
+        return RenewDecision::ShowError {
+            msg: CLAUDE_NOT_INSTALLED_ERR,
+            action: None,
+        };
+    }
+    match query_err {
+        QueryErrKind::None if needs_session.is_none() => RenewDecision::Done,
+        // 429 u otro error HTTP nunca abren login; se muestra la nota propia de Plan.
+        QueryErrKind::RateLimited | QueryErrKind::Other => RenewDecision::Done,
+        QueryErrKind::Network => RenewDecision::ShowError {
+            msg: RENEW_CONN_ERR,
+            action: Some(NeedsSession::Renew),
+        },
+        QueryErrKind::Session | QueryErrKind::None => match needs_session {
+            None => RenewDecision::Done,
+            Some(need) => {
+                if renew == RenewResult::Timeout {
+                    RenewDecision::ShowError {
+                        msg: RENEW_CONN_ERR,
+                        action: Some(NeedsSession::Renew),
+                    }
+                } else {
+                    let _ = need;
+                    RenewDecision::OpenLogin
+                }
+            }
+        },
+    }
+}
 
 /// Estado de sesión de Claude que habilita una acción manual del usuario.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +305,7 @@ pub struct Plan {
     email: Option<String>,
     error: Option<String>,
     needs_session: Option<NeedsSession>,
+    last_err_kind: QueryErrKind,
     loaded: bool,
 }
 
@@ -144,6 +330,7 @@ impl Plan {
             email: None,
             error: None,
             needs_session: None,
+            last_err_kind: QueryErrKind::None,
             loaded: false,
         }
     }
@@ -164,6 +351,18 @@ impl Plan {
         self.needs_session
     }
 
+    pub fn last_err_kind(&self) -> QueryErrKind {
+        self.last_err_kind
+    }
+
+    /// Verdadero solo cuando la última consulta confirmó una sesión válida (sin error ni 429).
+    pub fn has_valid_session(&self) -> bool {
+        self.fetched_at > 0
+            && self.error.is_none()
+            && self.needs_session.is_none()
+            && self.last_err_kind == QueryErrKind::None
+    }
+
     pub fn age_minutes(&self, now: i64) -> i64 {
         if self.fetched_at == 0 {
             0
@@ -182,15 +381,17 @@ impl Plan {
         self.email = None;
         self.error = None;
         self.needs_session = None;
+        self.last_err_kind = QueryErrKind::None;
         self.loaded = true;
     }
 
-    /// Marca que Claude Code no está instalado sin ofrecer reactivación.
-    pub fn set_not_installed(&mut self) {
+    /// Registra un error de renovación (p. ej. sin conexión o Claude Code ausente) con acción opcional.
+    pub fn set_renew_error(&mut self, msg: &str, action: Option<NeedsSession>) {
         let now = now_ms();
         self.wait = 0;
-        self.error = Some("Claude Code no está instalado".to_string());
-        self.needs_session = None;
+        self.error = Some(msg.to_string());
+        self.needs_session = action;
+        self.last_err_kind = QueryErrKind::Other;
         self.next_at = now + EVERY_MS;
         self.save();
     }
@@ -211,12 +412,12 @@ impl Plan {
 
     /// Uso cada 3 min, perfil una vez al día (solo con permiso de cuenta); ante 429 espera Retry-After o duplica desde 4 hasta 30 min.
     pub fn fetch(&mut self, fresh: bool, account: bool) {
-        self.fetch_inner(fresh, false, account);
+        self.fetch_inner(fresh, false, account, || false);
     }
 
-    /// Consulta inmediata tras reactivar: salta el intervalo y los 30 s, pero respeta un 429 activo.
-    pub fn fetch_now(&mut self, account: bool) {
-        self.fetch_inner(true, true, account);
+    /// Consulta inmediata tras reactivar: salta el intervalo y los 30 s, respeta 429 y aborta si `cancel` se activa.
+    pub fn fetch_now_if(&mut self, account: bool, cancel: impl Fn() -> bool) {
+        self.fetch_inner(true, true, account, cancel);
     }
 
     fn can_fetch(&self, now: i64, fresh: bool, force: bool) -> bool {
@@ -232,41 +433,63 @@ impl Plan {
         true
     }
 
-    fn fetch_inner(&mut self, fresh: bool, force: bool, account: bool) {
+    fn fetch_inner(&mut self, fresh: bool, force: bool, account: bool, cancel: impl Fn() -> bool) {
+        if cancel() {
+            return;
+        }
         let now = now_ms();
-        self.load_cached(account);
-        if !self.can_fetch(now, fresh, force) {
+        if !self.loaded {
+            self.load();
+            self.loaded = true;
+        }
+        if !account && (self.email.is_some() || self.email_at != 0) {
+            self.email = None;
+            self.email_at = 0;
+            if !cancel() {
+                self.save();
+            }
+        }
+        if !self.can_fetch(now, fresh, force) || cancel() {
             return;
         }
         self.last_try = now;
 
         // El token solo vive en esta variable local; nunca se guarda en caché ni en mensajes de error.
-        let token = match read_token(&self.claude_dir, now) {
+        let (token, from_env) = match read_token(&self.claude_dir, now) {
             Ok(t) => t,
             Err(need) => {
-                self.apply_session_err(need, now);
-                self.save();
+                if !cancel() {
+                    self.apply_session_err(need, now);
+                    self.save();
+                }
                 return;
             }
         };
+        if cancel() {
+            return;
+        }
 
+        let mut new_usage: Option<PlanUsage> = None;
+        let mut new_email: Option<(Option<String>, i64)> = None;
         let result = (|| -> Result<(), HttpErr> {
             let usage_bytes = winhttp_get("/api/oauth/usage", &token, now)?;
             let parsed: PlanUsage =
                 serde_json::from_slice(&usage_bytes).map_err(|_| HttpErr::Network)?;
-            self.usage = Some(parsed);
-            self.fetched_at = now;
+            new_usage = Some(parsed);
 
+            if cancel() {
+                return Ok(());
+            }
             if account && (self.email.is_none() || now - self.email_at > DAY_MS) {
                 match winhttp_get("/api/oauth/profile", &token, now) {
                     Ok(profile_bytes) => {
                         if let Ok(v) = serde_json::from_slice::<Value>(&profile_bytes) {
-                            self.email = v
+                            let em = v
                                 .get("account")
                                 .and_then(|a| a.get("email_address"))
                                 .and_then(|e| e.as_str())
                                 .map(|s| s.to_string());
-                            self.email_at = now;
+                            new_email = Some((em, now));
                         }
                     }
                     Err(HttpErr::RateLimited(_)) => {
@@ -278,7 +501,19 @@ impl Plan {
             Ok(())
         })();
 
-        self.apply_http_result(result, now);
+        // Si se revocó o cambió el permiso durante la red, se descarta sin escribir caché.
+        if cancel() {
+            return;
+        }
+        if let Some(u) = new_usage {
+            self.usage = Some(u);
+            self.fetched_at = now;
+        }
+        if let Some((em, at)) = new_email {
+            self.email = em;
+            self.email_at = at;
+        }
+        self.apply_http_result(result, from_env, now);
         self.save();
     }
 
@@ -286,19 +521,30 @@ impl Plan {
         self.wait = 0;
         self.error = Some(need.message().to_string());
         self.needs_session = Some(need);
+        self.last_err_kind = QueryErrKind::Session;
         self.next_at = now + EVERY_MS;
     }
 
-    fn apply_http_result(&mut self, result: Result<(), HttpErr>, now: i64) {
+    fn apply_http_result(&mut self, result: Result<(), HttpErr>, from_env: bool, now: i64) {
         match result {
             Ok(()) => {
                 self.error = None;
                 self.needs_session = None;
+                self.last_err_kind = QueryErrKind::None;
                 self.wait = 0;
                 self.next_at = now + EVERY_MS;
             }
             Err(HttpErr::Unauthorized) => {
-                self.apply_session_err(NeedsSession::Renew, now);
+                if from_env {
+                    // Con CLAUDE_CODE_OAUTH_TOKEN en el entorno del widget no se puede renovar con Claude Code.
+                    self.wait = 0;
+                    self.error = Some(NeedsSession::Renew.message().to_string());
+                    self.needs_session = None;
+                    self.last_err_kind = QueryErrKind::Session;
+                    self.next_at = now + EVERY_MS;
+                } else {
+                    self.apply_session_err(NeedsSession::Renew, now);
+                }
             }
             Err(HttpErr::RateLimited(retry_ms)) => {
                 self.wait = if retry_ms > 0 {
@@ -312,18 +558,21 @@ impl Plan {
                     mins
                 ));
                 self.needs_session = None;
+                self.last_err_kind = QueryErrKind::RateLimited;
                 self.next_at = now + EVERY_MS.max(self.wait);
             }
             Err(HttpErr::Network) => {
                 self.wait = 0;
                 self.error = Some("no se pudo contactar api.anthropic.com".to_string());
                 self.needs_session = None;
+                self.last_err_kind = QueryErrKind::Network;
                 self.next_at = now + EVERY_MS;
             }
             Err(HttpErr::Message(msg)) => {
                 self.wait = 0;
                 self.error = Some(msg);
                 self.needs_session = None;
+                self.last_err_kind = QueryErrKind::Other;
                 self.next_at = now + EVERY_MS;
             }
         }
@@ -350,6 +599,15 @@ impl Plan {
         } else {
             None
         };
+        self.last_err_kind = if self.wait > 0 {
+            QueryErrKind::RateLimited
+        } else if self.needs_session.is_some() {
+            QueryErrKind::Session
+        } else if self.error.is_some() {
+            QueryErrKind::Other
+        } else {
+            QueryErrKind::None
+        };
     }
 
     fn save(&self) {
@@ -373,13 +631,13 @@ impl Plan {
     }
 }
 
-fn read_token(claude_dir: &Path, now: i64) -> Result<String, NeedsSession> {
+fn read_token(claude_dir: &Path, now: i64) -> Result<(String, bool), NeedsSession> {
     if let Ok(tok) = std::env::var("CLAUDE_CODE_OAUTH_TOKEN") {
         if !tok.is_empty() {
-            return Ok(tok);
+            return Ok((tok, true));
         }
     }
-    read_token_file(claude_dir, now)
+    read_token_file(claude_dir, now).map(|t| (t, false))
 }
 
 fn read_token_file(claude_dir: &Path, now: i64) -> Result<String, NeedsSession> {
@@ -420,10 +678,10 @@ fn find_claude_in(
     appdata: Option<&OsStr>,
 ) -> Option<PathBuf> {
     if let Some(paths) = path_env {
-        // Primero claude.exe y luego claude.cmd para preferir el binario nativo sobre el script de npm.
+        // Primero claude.exe y luego claude.cmd; ignora entradas relativas en PATH.
         for name in ["claude.exe", "claude.cmd"] {
             for dir in std::env::split_paths(paths) {
-                if dir.as_os_str().is_empty() {
+                if !dir.is_absolute() {
                     continue;
                 }
                 let cand = dir.join(name);
@@ -461,16 +719,17 @@ fn find_claude_in(
 fn claude_cmd(exe: &Path) -> Command {
     let mut cmd = Command::new(exe);
     cmd.current_dir(std::env::temp_dir());
-    // Sin estas variables para no cobrar a la API en lugar de renovar la sesión del plan.
+    // Sin estas variables para no cobrar a la API ni desviar a otro proveedor al renovar la sesión.
     for var in STRIP_ENV {
         cmd.env_remove(var);
     }
     cmd
 }
 
-/// Envía un mensaje mínimo oculto con Claude Code para renovar el token; corta al vencer 60 s o si `cancel` se activa.
-pub fn run_renew(exe: &Path, cancel: impl Fn() -> bool) -> Result<(), io::ErrorKind> {
-    let mut child = claude_cmd(exe)
+/// Envía un mensaje mínimo oculto dentro de un Job Object; corta en 60 s o si `cancel` se activa.
+pub fn run_renew(exe: &Path, cancel: impl Fn() -> bool) -> RenewResult {
+    let job = KillOnCloseJob::new();
+    let mut child = match claude_cmd(exe)
         .args([
             "-p",
             "ok",
@@ -488,34 +747,62 @@ pub fn run_renew(exe: &Path, cancel: impl Fn() -> bool) -> Result<(), io::ErrorK
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
-        .map_err(|e| e.kind())?;
+    {
+        Ok(c) => c,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return RenewResult::NotFound,
+        Err(_) => return RenewResult::Failed,
+    };
+    if let Some(ref j) = job {
+        let _ = j.assign(&child);
+    }
 
     let deadline = Instant::now() + RENEW_TIMEOUT;
     loop {
-        if cancel() || Instant::now() >= deadline {
+        if cancel() {
+            if let Some(ref j) = job {
+                j.terminate();
+            }
             let _ = child.kill();
             let _ = child.wait();
-            return Ok(());
+            return RenewResult::Failed;
         }
         match child.try_wait() {
-            Ok(Some(_)) => return Ok(()),
-            Ok(None) => thread::sleep(Duration::from_millis(50)),
-            Err(e) => {
+            Ok(Some(st)) => {
+                return if st.success() {
+                    RenewResult::Ok
+                } else {
+                    RenewResult::Failed
+                };
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    if let Some(ref j) = job {
+                        j.terminate();
+                    }
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return RenewResult::Timeout;
+                }
+                thread::sleep(RENEW_POLL);
+            }
+            Err(_) => {
+                if let Some(ref j) = job {
+                    j.terminate();
+                }
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(e.kind());
+                return RenewResult::Failed;
             }
         }
     }
 }
 
-/// Abre una consola visible para `claude auth login` sin esperar a que termine.
-pub fn spawn_login(exe: &Path) -> Result<(), io::ErrorKind> {
+/// Abre una consola visible para `claude auth login` fuera del Job Object y devuelve el hijo para vigilar su cierre.
+pub fn spawn_login(exe: &Path) -> Result<Child, io::ErrorKind> {
     claude_cmd(exe)
         .args(["auth", "login"])
         .creation_flags(CREATE_NEW_CONSOLE)
         .spawn()
-        .map(|_| ())
         .map_err(|e| e.kind())
 }
 
@@ -795,13 +1082,17 @@ mod tests {
             Ok("tok-prueba".to_string())
         );
 
-        // HTTP 401 -> Renew
-        plan.apply_http_result(Ok(()), now);
+        // HTTP 401 -> Renew (y sin acción si el token vino por CLAUDE_CODE_OAUTH_TOKEN)
+        plan.apply_http_result(Ok(()), false, now);
         assert_eq!(plan.needs_session(), None);
         assert_eq!(plan.error(), None);
-        plan.apply_http_result(Err(HttpErr::Unauthorized), now);
+        plan.apply_http_result(Err(HttpErr::Unauthorized), false, now);
         assert_eq!(plan.needs_session(), Some(NeedsSession::Renew));
         assert_eq!(plan.error(), Some("la sesión de Claude venció"));
+        plan.apply_http_result(Err(HttpErr::Unauthorized), true, now);
+        assert_eq!(plan.needs_session(), None);
+        assert_eq!(plan.error(), Some("la sesión de Claude venció"));
+        assert_eq!(plan.last_err_kind(), QueryErrKind::Session);
 
         // Tras reactivar salta el intervalo y los 30 s, pero respeta un 429 activo.
         plan.last_try = now;
@@ -809,8 +1100,9 @@ mod tests {
         assert!(!plan.can_fetch(now + 5_000, true, false));
         assert!(plan.can_fetch(now + 5_000, true, true));
 
-        plan.apply_http_result(Err(HttpErr::RateLimited(600_000)), now);
+        plan.apply_http_result(Err(HttpErr::RateLimited(600_000)), false, now);
         assert_eq!(plan.needs_session(), None);
+        assert_eq!(plan.last_err_kind(), QueryErrKind::RateLimited);
         assert!(!plan.can_fetch(now + 5_000, true, true));
     }
 
@@ -933,5 +1225,97 @@ mod tests {
             ),
             Some(local_bin_exe)
         );
+
+        // Entradas relativas en PATH se ignoran.
+        let rel_path = OsString::from(".;relative\\bin");
+        assert_eq!(find_claude_in(Some(&rel_path), None, None, None), None);
+    }
+
+    #[test]
+    fn decide_after_renew_covers_all_cases() {
+        // Válida tras renovar
+        assert_eq!(
+            decide_after_renew(RenewResult::Ok, None, QueryErrKind::None, false),
+            RenewDecision::Done
+        );
+        // Sigue vencida o faltante tras renovación normal o salida con error -> abrir login
+        assert_eq!(
+            decide_after_renew(
+                RenewResult::Ok,
+                Some(NeedsSession::Renew),
+                QueryErrKind::Session,
+                false
+            ),
+            RenewDecision::OpenLogin
+        );
+        assert_eq!(
+            decide_after_renew(
+                RenewResult::Failed,
+                Some(NeedsSession::Login),
+                QueryErrKind::Session,
+                false
+            ),
+            RenewDecision::OpenLogin
+        );
+        // Timeout -> nota de conexión manteniendo "Reactivar", nunca login
+        assert_eq!(
+            decide_after_renew(
+                RenewResult::Timeout,
+                Some(NeedsSession::Renew),
+                QueryErrKind::Session,
+                false
+            ),
+            RenewDecision::ShowError {
+                msg: RENEW_CONN_ERR,
+                action: Some(NeedsSession::Renew),
+            }
+        );
+        // Error de red en la consulta -> nota de conexión manteniendo "Reactivar", nunca login
+        assert_eq!(
+            decide_after_renew(RenewResult::Failed, None, QueryErrKind::Network, false),
+            RenewDecision::ShowError {
+                msg: RENEW_CONN_ERR,
+                action: Some(NeedsSession::Renew),
+            }
+        );
+        // 429 en la consulta -> Done (conserva aviso de Anthropic), nunca login
+        assert_eq!(
+            decide_after_renew(RenewResult::Ok, None, QueryErrKind::RateLimited, false),
+            RenewDecision::Done
+        );
+        // Cancelada (permiso quitado, oculta o revocada) -> Nothing
+        assert_eq!(
+            decide_after_renew(
+                RenewResult::Ok,
+                Some(NeedsSession::Renew),
+                QueryErrKind::Session,
+                true
+            ),
+            RenewDecision::Nothing
+        );
+        // Claude Code no instalado -> ShowError sin acción
+        assert_eq!(
+            decide_after_renew(
+                RenewResult::NotFound,
+                Some(NeedsSession::Renew),
+                QueryErrKind::Session,
+                false
+            ),
+            RenewDecision::ShowError {
+                msg: CLAUDE_NOT_INSTALLED_ERR,
+                action: None,
+            }
+        );
+        // Token por variable de entorno con 401 (sin acción) -> Done, nunca login
+        assert_eq!(
+            decide_after_renew(RenewResult::Ok, None, QueryErrKind::Session, false),
+            RenewDecision::Done
+        );
+    }
+
+    #[test]
+    fn kill_on_close_job_object_configures_cleanly() {
+        let job = KillOnCloseJob::new();
+        assert!(job.is_some(), "CreateJobObjectW + SetInformationJobObject debe aceptar la estructura");
     }
 }

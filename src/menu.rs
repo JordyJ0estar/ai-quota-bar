@@ -56,6 +56,7 @@ pub struct MenuPalette {
     pub fg: Color,
     pub accent: Color,
     pub dim: Color,
+    pub sep: Color,
     pub hover: Color,
 }
 
@@ -67,11 +68,14 @@ impl MenuPalette {
         } else {
             Color::mix(bg, Color::BLACK, 0.08)
         };
+        // Mismo tono suave que la línea del pie de la tarjeta (track).
+        let sep = Color::mix(bg, fg, 0.15);
         Self {
             bg,
             fg,
             accent,
             dim,
+            sep,
             hover,
         }
     }
@@ -253,7 +257,8 @@ pub fn show_popup(
     anchor: PopupAnchor,
     min_width: Option<i32>,
 ) -> Option<u32> {
-    if items.is_empty() {
+    // Con otro menú abierto no se toca nada: Windows rechazaría el segundo y el primero dejaría de pintarse.
+    if items.is_empty() || ACTIVE.with(|a| a.borrow().is_some()) {
         return None;
     }
     if is_high_contrast() {
@@ -526,7 +531,7 @@ fn draw_item(
             // Rectángulo de 1 px exacto (evita que el antialiasing de GDI+ lo ensanche a 2 px).
             c.fill_rect(
                 Rect::new(r.x + inset, cy, (r.w - 2.0 * inset).max(1.0), 1.0),
-                palette.dim,
+                palette.sep,
             );
         }
         MenuItem::Action {
@@ -558,9 +563,8 @@ fn draw_item(
             let text_x = r.x + metrics.pad_l + metrics.icon_w + metrics.icon_gap;
             let text_w = (r.right() - text_x - metrics.pad_r).max(1.0);
             let text_col = if is_disabled { palette.dim } else { palette.fg };
-            let clean = strip_mnemonic(label);
             c.text(
-                &clean,
+                label,
                 &fonts.text,
                 text_col,
                 Rect::new(text_x, r.y, text_w, r.h),
@@ -646,37 +650,8 @@ fn fold_char(ch: char) -> char {
     }
 }
 
-/// Quita el `&` de mnemónico (si existiera) manteniendo `&&` como `&`.
-fn strip_mnemonic(label: &str) -> String {
-    if !label.contains('&') {
-        return label.to_string();
-    }
-    let mut out = String::with_capacity(label.len());
-    let mut chars = label.chars();
-    while let Some(c) = chars.next() {
-        if c == '&' {
-            if let Some(next) = chars.next() {
-                out.push(next);
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-/// Clave de atajo del ítem: mnemónico tras `&` si existe, o primera letra alfanumérica.
+/// Tecla del ítem: su primera letra o número.
 fn item_shortcut_char(label: &str) -> Option<char> {
-    let mut chars = label.chars();
-    while let Some(c) = chars.next() {
-        if c == '&' {
-            match chars.next() {
-                Some('&') => continue,
-                Some(m) => return Some(fold_char(m)),
-                None => break,
-            }
-        }
-    }
     label.chars().find(|c| c.is_alphanumeric()).map(fold_char)
 }
 
@@ -869,25 +844,5 @@ mod tests {
             assert!(bmp.width() > 180 && bmp.height() > 100);
             assert!(bmp.pixels().iter().all(|&px| (px >> 24) == 255));
         }
-    }
-
-    #[test]
-    #[ignore]
-    fn capture_light_menu_for_review() {
-        let _tok = Token::start().unwrap();
-        let dir = std::path::PathBuf::from(
-            std::env::var("AQB_MENU_OUT").unwrap_or_else(|_| ".".to_string()),
-        );
-        let mut s = Settings::default();
-        s.set_theme("Turquesa claro");
-        s.taskbar = true;
-        let items = crate::tray::context_menu_items(&s, Some(crate::plan::NeedsSession::Renew));
-        let p = MenuPalette::from_settings(&s);
-        render_offscreen(&items, &p, 1.0, None)
-            .save_png(&dir.join("light-menu.png"))
-            .unwrap();
-        render_offscreen(&items, &p, 1.0, Some(crate::tray::IDM_REFRESH))
-            .save_png(&dir.join("light-menu-hover.png"))
-            .unwrap();
     }
 }

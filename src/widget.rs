@@ -449,6 +449,7 @@ pub fn render_snapshot() -> Bitmap {
 
 /// Efecto de app::change: aplica apariencia, recalcula tamaño, cambia modo y programa guardado a 400 ms.
 pub fn on_settings_changed() {
+    crate::sync_policy();
     let h = hwnd();
     if h.is_null() {
         return;
