@@ -25,6 +25,7 @@ const RECENT_DAYS_MS: i64 = 8 * 86_400_000;
 
 const SQLITE_OK: c_int = 0;
 const SQLITE_ROW: c_int = 100;
+const SQLITE_DONE: c_int = 101;
 const SQLITE_OPEN_READONLY: c_int = 0x0000_0001;
 
 #[link(name = "winsqlite3", kind = "raw-dylib")]
@@ -229,6 +230,10 @@ impl Gemini {
                         any_ok = true;
                         out.extend(recs.iter().cloned());
                         self.db_cache.insert(path, DbEntry { stamp, recs });
+                    } else if let Some(e) = self.db_cache.get(&path) {
+                        // Si falla al releer una BD cambiada, se reutiliza lo previo sin tocar el sello para reintentar luego.
+                        any_ok = true;
+                        out.extend(e.recs.iter().cloned());
                     }
                 } else if let Some(e) = self.db_cache.get(&path) {
                     any_ok = true;
@@ -416,13 +421,16 @@ fn parse_agy_json(bytes: &[u8]) -> Option<GeminiLimits> {
     for g in groups {
         let gname = g.name.as_deref().unwrap_or("");
         for b in g.buckets.unwrap_or_default() {
+            let reset_at = b.reset_time.as_deref().and_then(parse_iso_ms);
             let rem = match b.remaining_fraction {
                 Some(f) if f.is_finite() => f,
+                // El CLI omite valores en cero: sin remaining_fraction pero con reset_time significa 100 % usado.
+                None if reset_at.is_some() => 0.0,
                 _ => continue,
             };
             let bucket = GeminiBucket {
                 used_pct: ((1.0 - rem) * 100.0).clamp(0.0, 100.0),
-                reset_at: b.reset_time.as_deref().and_then(parse_iso_ms),
+                reset_at,
             };
             let id = b.id.as_deref().unwrap_or("");
             let win = b.window.as_deref().unwrap_or("");
@@ -534,8 +542,12 @@ fn read_db_tokens(path: &Path) -> Option<Vec<Rec>> {
     let mut recs = Vec::new();
     loop {
         let step_rc = unsafe { sqlite3_step(stmt.0) };
-        if step_rc != SQLITE_ROW {
+        if step_rc == SQLITE_DONE {
             break;
+        }
+        if step_rc != SQLITE_ROW {
+            // Solo SQLITE_DONE termina bien; cualquier otro código descarta el resultado parcial.
+            return None;
         }
         let idx = unsafe { sqlite3_column_int64(stmt.0, 0) };
         let ptr = unsafe { sqlite3_column_blob(stmt.0, 1) };
@@ -746,5 +758,28 @@ mod tests {
         let mut no_usage = Vec::new();
         encode_msg(1, &ts, &mut no_usage);
         assert!(parse_step_metadata(&no_usage).is_none());
+    }
+
+    #[test]
+    fn parse_agy_omitted_zero_remaining_and_empty_bucket() {
+        let json = br#"{
+            "status": "SUCCESS",
+            "command": {
+                "data": {
+                    "groups": [{
+                        "name": "Gemini",
+                        "buckets": [
+                            {"id": "gemini-5h", "window": "5h", "reset_time": "2026-12-25T10:00:00Z"},
+                            {"id": "gemini-weekly", "window": "weekly"}
+                        ]
+                    }]
+                }
+            }
+        }"#;
+        let lim = parse_agy_json(json).unwrap();
+        let b5 = lim.gemini_5h.unwrap();
+        assert_eq!(b5.used_pct, 100.0);
+        assert!(b5.reset_at.is_some());
+        assert!(lim.gemini_weekly.is_none());
     }
 }

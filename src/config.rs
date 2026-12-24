@@ -366,7 +366,7 @@ impl Consent {
         write_atomic(&paths.file("consent.json"), &bytes)
     }
 
-    /// Sin permiso no queda nada derivado: permisos y las tres cachés fuera.
+    /// Sin permiso no queda nada derivado: permisos, las tres cachés y sus temporales fuera.
     pub fn revoke(paths: &Paths) {
         for name in [
             "consent.json",
@@ -375,6 +375,7 @@ impl Consent {
             "gemini-cache.json",
         ] {
             let _ = fs::remove_file(paths.file(name));
+            let _ = fs::remove_file(paths.file(&format!("{}.tmp", name)));
         }
     }
 }

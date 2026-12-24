@@ -27,6 +27,7 @@ pub enum Level {
 #[derive(Clone, Debug)]
 pub struct Row {
     pub label: String,
+    pub short: &'static str,
     pub pct: Option<f64>,
     pub level: Level,
     pub right: String,
@@ -138,7 +139,7 @@ fn advance_window(
 ) -> (i64, bool, bool) {
     let mut reset = match reset_at {
         Some(r) => r,
-        None => return (now, false, false),
+        None => return (now, false, true),
     };
     let estimated = reset <= now;
     let mut idle = false;
@@ -163,9 +164,44 @@ fn advance_window(
 }
 
 fn sum_in_range(recs: &[Rec], from: i64, to: i64) -> i64 {
+    if from > to {
+        return 0;
+    }
     let start = recs.partition_point(|r| r.t < from);
     let end = recs.partition_point(|r| r.t <= to);
+    if start >= end {
+        return 0;
+    }
     recs[start..end].iter().map(|r| sum_tokens(&r.u)).sum()
+}
+
+fn fmt_pct(pct: Option<f64>) -> String {
+    match pct {
+        Some(p) => format!("{}%", p.round() as i64),
+        None => "–".to_string(),
+    }
+}
+
+fn est_tokens_left(used: i64, pct: f64) -> f64 {
+    (used as f64 * (100.0 - pct) / pct).max(0.0)
+}
+
+fn provider_strip_and_mini(name: &str, rows: &[Row]) -> (Strip, Option<(String, Level)>) {
+    let cells = rows
+        .iter()
+        .map(|row| (row.short.to_string(), fmt_pct(row.pct), row.level))
+        .collect();
+    let mini = rows
+        .iter()
+        .find(|r| r.short == "5h")
+        .map(|r| (format!("{} {}", name, fmt_pct(r.pct)), r.level));
+    (
+        Strip {
+            name: name.to_string(),
+            cells,
+        },
+        mini,
+    )
 }
 
 fn format_reset_right(left_ms: i64, estimated: bool, idle: bool) -> String {
@@ -243,6 +279,7 @@ fn read_claude_account_email(paths: &Paths) -> Option<String> {
 
 fn build_claude_row(
     label: &str,
+    short: &'static str,
     win: &PlanWindow,
     dur_ms: i64,
     fixed_cycle: bool,
@@ -250,39 +287,64 @@ fn build_claude_row(
     now: i64,
     tz: &LocalTz,
 ) -> Option<Row> {
-    let pct = win.utilization?;
-    if !pct.is_finite() {
+    let raw_pct = win.utilization?;
+    if !raw_pct.is_finite() {
         return None;
     }
-    let reset_parsed = win.resets_at.as_deref().and_then(parse_iso_ms);
-    let (reset, estimated, idle) = advance_window(recs, reset_parsed, dur_ms, fixed_cycle, now);
+    let Some(reset_at) = win.resets_at.as_deref().and_then(parse_iso_ms) else {
+        // Sin resets_at la ventana no ha empezado: se mantiene el porcentaje sin fecha de reinicio.
+        return Some(Row {
+            label: label.to_string(),
+            short,
+            pct: Some(raw_pct),
+            level: limit_level(raw_pct),
+            right: "sin uso".to_string(),
+            hint: "Sin uso en la ventana".to_string(),
+        });
+    };
+    let (reset, estimated, idle) = advance_window(recs, Some(reset_at), dur_ms, fixed_cycle, now);
     let used = if idle {
         0
     } else {
         sum_in_range(recs, reset - dur_ms, now)
     };
     let right = format_reset_right(reset - now, estimated, idle);
-    let est_prefix = if estimated {
-        "reinicio estimado con tus registros · "
-    } else {
-        ""
-    };
-    let quedan = if pct > 0.0 && used > 0 {
-        format!("~{}", fmt_tokens(used as f64 * (100.0 - pct) / pct))
+    if estimated {
+        // El porcentaje cacheado pertenece a la ventana anterior ya vencida.
+        let hint = if idle {
+            "Sin uso en la ventana".to_string()
+        } else {
+            format!(
+                "reinicio estimado con tus registros · Reinicia {} · usados en este PC {}",
+                tz.utc_ms_to_local(reset).ddd_hhmm(),
+                fmt_tokens(used as f64)
+            )
+        };
+        return Some(Row {
+            label: label.to_string(),
+            short,
+            pct: None,
+            level: Level::None,
+            right,
+            hint,
+        });
+    }
+    let quedan = if raw_pct > 0.0 && used > 0 {
+        format!("~{}", fmt_tokens(est_tokens_left(used, raw_pct)))
     } else {
         "-".to_string()
     };
     let hint = format!(
-        "{}Reinicia {} · usados en este PC {} · quedan {}",
-        est_prefix,
+        "Reinicia {} · usados en este PC {} · quedan {}",
         tz.utc_ms_to_local(reset).ddd_hhmm(),
         fmt_tokens(used as f64),
         quedan
     );
     Some(Row {
         label: label.to_string(),
-        pct: Some(pct),
-        level: limit_level(pct),
+        short,
+        pct: Some(raw_pct),
+        level: limit_level(raw_pct),
         right,
         hint,
     })
@@ -290,6 +352,7 @@ fn build_claude_row(
 
 fn build_gemini_row(
     label: &str,
+    short: &'static str,
     bucket: &GeminiBucket,
     dur_ms: i64,
     recs: Option<&[Rec]>,
@@ -307,7 +370,7 @@ fn build_gemini_row(
                 Some(list) => {
                     let used = sum_in_range(list, r - dur_ms, now);
                     let quedan = if pct > 0.0 && used > 0 {
-                        format!(" · quedan ~{}", fmt_tokens(used as f64 * (100.0 - pct) / pct))
+                        format!(" · quedan ~{}", fmt_tokens(est_tokens_left(used, pct)))
                     } else {
                         String::new()
                     };
@@ -326,6 +389,7 @@ fn build_gemini_row(
     };
     Row {
         label: label.to_string(),
+        short,
         pct: Some(pct),
         level,
         right,
@@ -342,6 +406,14 @@ pub fn build(
     consent: &Consent,
     fresh: bool,
 ) -> View {
+    if consent.plan {
+        plan.fetch(fresh, consent.account);
+    }
+    if consent.gemini {
+        gemini.fetch_limits(fresh);
+    }
+
+    // Se toma `now` tras red y `agy` para que edades, ventanas y hora de actualización sean consistentes.
     let now = now_ms();
     let tz = LocalTz::current();
     let local_now = tz.utc_ms_to_local(now);
@@ -388,7 +460,6 @@ pub fn build(
     let mut email: Option<String> = None;
 
     if consent.plan {
-        plan.fetch(fresh);
         match plan.usage() {
             None => {
                 claude_note = Some(format!(
@@ -410,14 +481,14 @@ pub fn build(
                 }
                 if let Some(ref w) = u.five_hour {
                     if let Some(row) =
-                        build_claude_row("5 horas", w, FIVE_H_MS, false, &recs, now, &tz)
+                        build_claude_row("5 horas", "5h", w, FIVE_H_MS, false, &recs, now, &tz)
                     {
                         claude_rows.push(row);
                     }
                 }
                 if let Some(ref w) = u.seven_day {
                     if let Some(row) =
-                        build_claude_row("Semana", w, SEVEN_D_MS, true, &recs, now, &tz)
+                        build_claude_row("Semana", "Sem", w, SEVEN_D_MS, true, &recs, now, &tz)
                     {
                         claude_rows.push(row);
                     }
@@ -430,20 +501,10 @@ pub fn build(
     }
 
     if !claude_rows.is_empty() {
-        let mut cells = Vec::new();
-        for (row, short) in claude_rows.iter().zip(["5h", "Sem"]) {
-            let pct_s = format!("{}%", row.pct.unwrap_or(0.0).round() as i64);
-            cells.push((short.to_string(), pct_s, row.level));
-        }
-        strip.push(Strip {
-            name: "Claude".to_string(),
-            cells,
-        });
-        if let Some(r5) = claude_rows.first() {
-            mini_parts.push((
-                format!("Claude {}%", r5.pct.unwrap_or(0.0).round() as i64),
-                r5.level,
-            ));
+        let (st, mini) = provider_strip_and_mini("Claude", &claude_rows);
+        strip.push(st);
+        if let Some(m) = mini {
+            mini_parts.push(m);
         }
     } else {
         strip.push(Strip {
@@ -474,7 +535,6 @@ pub fn build(
 
     // --- Proveedores Gemini y Claude y GPT (Antigravity) ---
     if consent.gemini {
-        gemini.fetch_limits(fresh);
         let gemini_recs = gemini.load_tokens(false, now);
         let gemini_today = gemini_recs.as_ref().map(|list| {
             let mut sum = 0i64;
@@ -511,6 +571,7 @@ pub fn build(
                 if let Some(ref b) = lim.gemini_5h {
                     gemini_rows.push(build_gemini_row(
                         "5 horas",
+                        "5h",
                         b,
                         FIVE_H_MS,
                         gemini_recs.as_deref(),
@@ -521,6 +582,7 @@ pub fn build(
                 if let Some(ref b) = lim.gemini_weekly {
                     gemini_rows.push(build_gemini_row(
                         "Semana",
+                        "Sem",
                         b,
                         SEVEN_D_MS,
                         gemini_recs.as_deref(),
@@ -535,30 +597,24 @@ pub fn build(
                     || tp_wk.as_ref().is_some_and(|b| b.used_pct >= 0.5);
                 if show_tp {
                     if let Some(ref b) = tp_5h {
-                        tp_rows.push(build_gemini_row("5 horas", b, FIVE_H_MS, None, now, &tz));
+                        tp_rows.push(build_gemini_row(
+                            "5 horas", "5h", b, FIVE_H_MS, None, now, &tz,
+                        ));
                     }
                     if let Some(ref b) = tp_wk {
-                        tp_rows.push(build_gemini_row("Semana", b, SEVEN_D_MS, None, now, &tz));
+                        tp_rows.push(build_gemini_row(
+                            "Semana", "Sem", b, SEVEN_D_MS, None, now, &tz,
+                        ));
                     }
                 }
             }
         }
 
         if !gemini_rows.is_empty() {
-            let mut cells = Vec::new();
-            for (row, short) in gemini_rows.iter().zip(["5h", "Sem"]) {
-                let pct_s = format!("{}%", row.pct.unwrap_or(0.0).round() as i64);
-                cells.push((short.to_string(), pct_s, row.level));
-            }
-            strip.push(Strip {
-                name: "Gemini".to_string(),
-                cells,
-            });
-            if let Some(r5) = gemini_rows.first() {
-                mini_parts.push((
-                    format!("Gemini {}%", r5.pct.unwrap_or(0.0).round() as i64),
-                    r5.level,
-                ));
+            let (st, mini) = provider_strip_and_mini("Gemini", &gemini_rows);
+            strip.push(st);
+            if let Some(m) = mini {
+                mini_parts.push(m);
             }
         }
 
@@ -727,6 +783,83 @@ mod tests {
         let (_, est2, idle2) = advance_window(&recs, Some(t0), FIVE_H_MS, false, later);
         assert!(est2);
         assert!(idle2);
+    }
+
+    #[test]
+    fn sum_in_range_inverted_bounds_returns_zero() {
+        let recs = vec![
+            Rec { t: 100, s: None, k: None, u: [10, 5, 0, 0] },
+            Rec { t: 200, s: None, k: None, u: [20, 0, 0, 0] },
+        ];
+        assert_eq!(sum_in_range(&recs, 250, 150), 0);
+        assert_eq!(sum_in_range(&recs, 100, 200), 35);
+    }
+
+    #[test]
+    fn expired_claude_row_clears_pct_and_formats_dash() {
+        let tz = LocalTz::current();
+        let t0 = parse_iso_ms("2026-12-20T10:00:00Z").unwrap();
+        let win = PlanWindow {
+            utilization: Some(72.0),
+            resets_at: Some("2026-12-20T10:00:00Z".to_string()),
+        };
+        let recs = vec![Rec {
+            t: t0 + 600_000,
+            s: None,
+            k: None,
+            u: [500, 100, 0, 0],
+        }];
+        let now = recs[0].t + 3 * 3_600_000 + 40 * 60_000;
+        let row = build_claude_row("5 horas", "5h", &win, FIVE_H_MS, false, &recs, now, &tz)
+            .unwrap();
+        assert!(row.pct.is_none());
+        assert_eq!(row.level, Level::None);
+        assert_eq!(row.right, "en ~1h 20m");
+        assert!(!row.hint.contains("quedan"));
+
+        let (st, mini) = provider_strip_and_mini("Claude", &[row]);
+        assert_eq!(st.cells[0], ("5h".to_string(), "–".to_string(), Level::None));
+        assert_eq!(mini, Some(("Claude –".to_string(), Level::None)));
+
+        // Ventana vencida sin uso posterior -> "sin uso" y sin porcentaje
+        let later = recs[0].t + FIVE_H_MS + 60_000;
+        let idle_row = build_claude_row("5 horas", "5h", &win, FIVE_H_MS, false, &recs, later, &tz)
+            .unwrap();
+        assert!(idle_row.pct.is_none());
+        assert_eq!(idle_row.level, Level::None);
+        assert_eq!(idle_row.right, "sin uso");
+        assert!(!idle_row.hint.contains("quedan"));
+    }
+
+    #[test]
+    fn strip_uses_short_and_mini_requires_5h() {
+        let sem_only = vec![Row {
+            label: "Semana".to_string(),
+            short: "Sem",
+            pct: Some(40.0),
+            level: Level::Ok,
+            right: "en 3 d".to_string(),
+            hint: String::new(),
+        }];
+        let (st, mini) = provider_strip_and_mini("Claude", &sem_only);
+        assert_eq!(st.cells, vec![("Sem".to_string(), "40%".to_string(), Level::Ok)]);
+        assert!(mini.is_none());
+
+        let both = vec![
+            sem_only[0].clone(),
+            Row {
+                label: "5 horas".to_string(),
+                short: "5h",
+                pct: Some(15.0),
+                level: Level::Ok,
+                right: "en 2h 00m".to_string(),
+                hint: String::new(),
+            },
+        ];
+        let (st2, mini2) = provider_strip_and_mini("Gemini", &both);
+        assert_eq!(st2.cells[0].0, "Sem");
+        assert_eq!(st2.cells[1].0, "5h");
+        assert_eq!(mini2, Some(("Gemini 15%".to_string(), Level::Ok)));
     }
 
     // Datos reales de este equipo (red y agy incluidos): cargo test --release vista_real -- --ignored --nocapture

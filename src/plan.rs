@@ -124,12 +124,18 @@ impl Plan {
         self.loaded = true;
     }
 
-    /// Uso cada 3 min, perfil una vez al día; ante 429 espera Retry-After o duplica desde 4 hasta 30 min.
-    pub fn fetch(&mut self, fresh: bool) {
+    /// Uso cada 3 min, perfil una vez al día (solo con permiso de cuenta); ante 429 espera Retry-After o duplica desde 4 hasta 30 min.
+    pub fn fetch(&mut self, fresh: bool, account: bool) {
         let now = now_ms();
         if !self.loaded {
             self.load();
             self.loaded = true;
+        }
+        if !account && (self.email.is_some() || self.email_at != 0) {
+            // Sin permiso de cuenta el correo se borra de memoria y de la caché.
+            self.email = None;
+            self.email_at = 0;
+            self.save();
         }
         // "Actualizar" adelanta la consulta normal, pero nunca salta una espera pedida por la API.
         if now < self.next_at && !(fresh && self.wait == 0 && now - self.last_try > FRESH_COOLDOWN_MS)
@@ -157,7 +163,7 @@ impl Plan {
             self.usage = Some(parsed);
             self.fetched_at = now;
 
-            if self.email.is_none() || now - self.email_at > DAY_MS {
+            if account && (self.email.is_none() || now - self.email_at > DAY_MS) {
                 match winhttp_get("/api/oauth/profile", &token, now) {
                     Ok(profile_bytes) => {
                         if let Ok(v) = serde_json::from_slice::<Value>(&profile_bytes) {

@@ -412,9 +412,10 @@ pub fn extended_path(path: &Path) -> std::path::PathBuf {
     if !path.is_absolute() {
         return path.to_path_buf();
     }
-    let s = path.as_os_str().to_string_lossy();
+    // Con \\?\ Windows no normaliza barras inclinadas; se convierten antes de añadir el prefijo.
+    let s = path.as_os_str().to_string_lossy().replace('/', "\\");
     if s.starts_with(r"\\?\") {
-        path.to_path_buf()
+        std::path::PathBuf::from(s)
     } else if let Some(rest) = s.strip_prefix(r"\\") {
         std::path::PathBuf::from(format!(r"\\?\UNC\{}", rest))
     } else {
@@ -468,6 +469,22 @@ mod tests {
         assert_eq!(
             parse_http_date_ms("Wed, 21 Oct 2015 07:28:00 GMT"),
             Some(expected)
+        );
+    }
+
+    #[test]
+    fn extended_path_normalizes_forward_slashes() {
+        assert_eq!(
+            extended_path(Path::new("C:/Users/demo/sub")),
+            std::path::PathBuf::from(r"\\?\C:\Users\demo\sub")
+        );
+        assert_eq!(
+            extended_path(Path::new("//srv/share/dir")),
+            std::path::PathBuf::from(r"\\?\UNC\srv\share\dir")
+        );
+        assert_eq!(
+            extended_path(Path::new("rel/path")),
+            std::path::PathBuf::from("rel/path")
         );
     }
 }
