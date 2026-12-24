@@ -347,7 +347,18 @@ pub fn current_scale() -> f32 {
     WIDGET.with(|w| w.borrow().as_ref().map_or(1.0, |s| s.scale))
 }
 
-pub fn set_view(view: View) {
+/// Aplica a la vista actual un cambio de IA visibles, sin esperar al hilo de datos.
+pub fn refilter_view() {
+    let view = WIDGET.with(|w| w.borrow().as_ref().and_then(|st| st.view.clone()));
+    if let Some(v) = view {
+        set_view(v);
+    }
+}
+
+pub fn set_view(mut view: View) {
+    if !app::is_bench() {
+        view.keep(crate::show_now());
+    }
     let tray_text = view.tray.clone();
     let bench = app::is_bench();
     WIDGET.with(|w| {
@@ -1082,7 +1093,6 @@ fn ensure_fonts(st: &mut WidgetState, s: &Settings) {
 
 // --- Dibujo y medición unificados ---
 
-#[allow(clippy::too_many_arguments)]
 /// Tiempo hasta el reinicio y hora de reinicio, separados por " · ".
 fn row_time(row: &Row) -> String {
     if row.at.is_empty() {
@@ -1092,6 +1102,7 @@ fn row_time(row: &Row) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn layout_and_draw(
     mut target: Option<&mut Canvas<'_>>,
     mc: &Canvas<'_>,

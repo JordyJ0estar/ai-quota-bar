@@ -98,6 +98,23 @@ pub struct View {
     pub strip: Vec<Strip>,
 }
 
+impl View {
+    /// Quita las IA ocultas de una vista armada antes de cambiar los ajustes.
+    pub fn keep(&mut self, show: Show) {
+        let visible = |name: &str| if name == "Claude" { show.claude } else { show.gemini };
+        // Si no queda ninguna, se deja como está hasta que llegue la vista nueva.
+        if !self.providers.iter().any(|p| visible(&p.name)) {
+            return;
+        }
+        self.providers.retain(|p| visible(&p.name));
+        self.strip.retain(|s| visible(&s.name));
+        if !show.claude {
+            self.local.clear();
+            self.context = None;
+        }
+    }
+}
+
 fn limit_level(pct: f64) -> Level {
     if pct < 60.0 {
         Level::Ok
@@ -621,8 +638,8 @@ fn build_from_state(
     }
 
     // --- Proveedores Gemini y Claude y GPT (Antigravity) ---
-    if show.gemini && !consent.gemini {
-        // Sin permiso no hay consulta: la tarjeta lo explica y la tira muestra "Gemini –".
+    if show.gemini && !consent.gemini && !show.claude {
+        // Única IA visible y sin permiso: la tarjeta lo explica y la tira muestra "Gemini –".
         providers.push(Provider {
             name: "Gemini".to_string(),
             today: None,
@@ -848,6 +865,32 @@ pub fn dump(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keep_drops_hidden_ai_but_never_all() {
+        let p = |n: &str| Provider {
+            name: n.to_string(), today: None, rows: Vec::new(), note: None, warn: false, hint: None,
+        };
+        let s = |n: &str| Strip { name: n.to_string(), time: String::new(), cells: Vec::new() };
+        let mut v = View {
+            providers: vec![p("Claude"), p("Gemini"), p("Claude y GPT (Antigravity)")],
+            local: Vec::new(),
+            context: Some("Contexto 1K".to_string()),
+            footer: String::new(),
+            mini: String::new(),
+            mini_pct: String::new(),
+            mini_level: Level::None,
+            tray: String::new(),
+            strip: vec![s("Claude"), s("Gemini")],
+        };
+        v.keep(Show { claude: false, gemini: true });
+        assert_eq!(v.providers.len(), 2);
+        assert_eq!(v.strip[0].name, "Gemini");
+        assert!(v.context.is_none());
+        // Pedir solo Claude cuando la vista ya no lo tiene no la vacía.
+        v.keep(Show { claude: true, gemini: false });
+        assert_eq!(v.providers.len(), 2);
+    }
 
     #[test]
     fn averages_require_at_least_three_closed_periods() {

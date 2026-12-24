@@ -2868,10 +2868,12 @@ fn update_drag(w: &mut SettingsWin, x: f32, y: f32, settings: &Settings) -> Acti
 }
 
 fn handle_lbutton_down(hwnd: HWND, x: f32, y: f32) {
-    // Antes de cambiar el color editado, la caja hex aplica (o descarta) su texto con el índice anterior.
+    // Antes de cambiar el color editado, la caja hex pierde el foco: EN_KILLFOCUS aplica su texto con el índice anterior.
     let focus = unsafe { GetFocus() };
     if !focus.is_null() && UI.with(|cell| cell.borrow().as_ref().is_some_and(|w| w.hex_hwnd == focus)) {
-        apply_hex_from_edit(hwnd);
+        unsafe {
+            SetFocus(hwnd);
+        }
     }
     let settings = app::settings();
     let consent = app::consent();
@@ -3352,7 +3354,10 @@ unsafe extern "system" fn wnd_proc(
                 return DefWindowProcW(hwnd, msg, wparam, lparam);
             }
             let (w, h) = THEME_MENU.with(|c| c.get());
-            mi.itemWidth = w as u32;
+            // Windows suma el ancho de la marca de verificación a los elementos dibujados por el dueño.
+            mi.itemWidth = (w as i32 - windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
+                    windows_sys::Win32::UI::WindowsAndMessaging::SM_CXMENUCHECK,
+                )).max(1) as u32;
             mi.itemHeight = h as u32;
             1
         }

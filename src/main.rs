@@ -77,7 +77,7 @@ use tray::APP_NAME;
 use util::wide_str;
 
 enum WorkerCmd {
-    Initial(Consent, Show),
+    Initial(Consent, Show, bool),
     Refresh {
         consent: Consent,
         show: Show,
@@ -104,7 +104,7 @@ thread_local! {
 }
 
 /// IA visibles según los ajustes actuales (el hilo de trabajo no lee la configuración).
-fn show_now() -> Show {
+pub(crate) fn show_now() -> Show {
     let s = app::settings();
     Show {
         claude: s.show_claude,
@@ -138,6 +138,7 @@ pub(crate) fn request_reload() {
     if REVOKED.load(Ordering::Relaxed) || app::is_bench() {
         return;
     }
+    widget::refilter_view();
     let consent = app::consent();
     if !consent.usage {
         return;
@@ -145,7 +146,7 @@ pub(crate) fn request_reload() {
     let show = show_now();
     WORKER_TX.with(|tx| {
         if let Some(ref s) = *tx.borrow() {
-            let _ = s.send(WorkerCmd::Initial(consent, show));
+            let _ = s.send(WorkerCmd::Initial(consent, show, false));
         }
     });
 }
@@ -385,7 +386,7 @@ fn ask_consent(notice: &str, optional: bool) -> bool {
 
 fn start_worker(hwnd_raw: isize, initial_consent: Consent, initial_show: Show) {
     let (tx, rx) = mpsc::channel::<WorkerCmd>();
-    let _ = tx.send(WorkerCmd::Initial(initial_consent, initial_show));
+    let _ = tx.send(WorkerCmd::Initial(initial_consent, initial_show, false));
     WORKER_TX.with(|slot| *slot.borrow_mut() = Some(tx));
 
     let _ = thread::Builder::new()
@@ -399,15 +400,21 @@ fn start_worker(hwnd_raw: isize, initial_consent: Consent, initial_show: Show) {
             while let Ok(mut cmd) = rx.recv() {
                 // Fusiona peticiones acumuladas mientras se esperaba red o `agy`.
                 while let Ok(next) = rx.try_recv() {
+                    // Un refresco manual en cola no se pierde al fusionar.
+                    let prev_fresh = matches!(
+                        cmd,
+                        WorkerCmd::Refresh { fresh: true, .. } | WorkerCmd::Initial(_, _, true)
+                    );
                     match next {
                         WorkerCmd::Shutdown => return,
-                        WorkerCmd::Initial(c, show) => cmd = WorkerCmd::Initial(c, show),
+                        WorkerCmd::Initial(c, show, fresh) => {
+                            cmd = WorkerCmd::Initial(c, show, fresh || prev_fresh)
+                        }
                         WorkerCmd::Refresh {
                             consent,
                             show,
                             fresh,
                         } => {
-                            let prev_fresh = matches!(cmd, WorkerCmd::Refresh { fresh: true, .. });
                             cmd = WorkerCmd::Refresh {
                                 consent,
                                 show,
@@ -421,7 +428,7 @@ fn start_worker(hwnd_raw: isize, initial_consent: Consent, initial_show: Show) {
                 }
                 match cmd {
                     WorkerCmd::Shutdown => return,
-                    WorkerCmd::Initial(consent, show) => {
+                    WorkerCmd::Initial(consent, show, fresh) => {
                         if !consent.usage {
                             continue;
                         }
@@ -434,7 +441,7 @@ fn start_worker(hwnd_raw: isize, initial_consent: Consent, initial_show: Show) {
                             return;
                         }
                         let full = model::build(
-                            &paths, &mut claude, &mut plan, &mut gemini, &consent, show, false,
+                            &paths, &mut claude, &mut plan, &mut gemini, &consent, show, fresh,
                         );
                         post_view(hwnd_raw, full);
                     }
