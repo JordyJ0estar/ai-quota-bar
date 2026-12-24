@@ -302,8 +302,13 @@ fn dedup_across_files<'a>(recs: impl Iterator<Item = &'a Rec>) -> Vec<Rec> {
         match r.k.as_deref() {
             None => all.push(r.clone()),
             Some(k) => {
+                // En empate de output se desempata de forma determinista para no depender del orden del mapa.
                 let replace = match best.get(k) {
-                    Some(cur) => r.u[1] > cur.u[1],
+                    Some(cur) => {
+                        r.u[1] > cur.u[1]
+                            || (r.u[1] == cur.u[1]
+                                && (r.t, r.s.as_deref(), r.u) < (cur.t, cur.s.as_deref(), cur.u))
+                    }
                     None => true,
                 };
                 if replace {
@@ -313,7 +318,11 @@ fn dedup_across_files<'a>(recs: impl Iterator<Item = &'a Rec>) -> Vec<Rec> {
         }
     }
     all.extend(best.into_values().cloned());
-    all.sort_by_key(|r| r.t);
+    all.sort_by(|a, b| {
+        a.t.cmp(&b.t)
+            .then_with(|| a.s.as_deref().cmp(&b.s.as_deref()))
+            .then_with(|| a.k.as_deref().cmp(&b.k.as_deref()))
+    });
     all
 }
 
