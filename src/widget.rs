@@ -2,6 +2,7 @@
 use std::cell::RefCell;
 use std::ffi::OsStr;
 use std::ptr;
+use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
@@ -38,6 +39,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_POPUP, WTS_SESSION_UNLOCK,
 };
 
+use crate::anim::{self, Anims, FAST_MS, FRAME_MS};
 use crate::app;
 use crate::config::Settings;
 use crate::gfx::{self, Align, Bitmap, Canvas, Color, Font, Logo, Rect, Weight};
@@ -60,6 +62,7 @@ const TIMER_REFRESH: usize = 1;
 const TIMER_SAVE: usize = 2;
 const TIMER_STRIP: usize = 3;
 const TIMER_CARD: usize = 4;
+const TIMER_ANIM: usize = 5;
 
 #[derive(Clone, Debug)]
 enum HitKind {
@@ -71,25 +74,36 @@ enum HitKind {
     Hint(String),
 }
 
+fn hot_key(kind: &HitKind) -> Option<u8> {
+    match kind {
+        HitKind::Pin => Some(0),
+        HitKind::Min => Some(1),
+        HitKind::Hide => Some(2),
+        HitKind::Gear => Some(3),
+        HitKind::SessionAction(_) => Some(4),
+        HitKind::Hint(_) => None,
+    }
+}
+
 struct Hit {
     rect: Rect,
     kind: HitKind,
 }
 
-struct Look {
-    bg: Color,
-    fg: Color,
-    bar: Color,
-    accent: Color,
-    ok: Color,
-    warn: Color,
-    bad: Color,
-    dim: Color,
-    track: Color,
+pub(crate) struct Look {
+    pub(crate) bg: Color,
+    pub(crate) fg: Color,
+    pub(crate) bar: Color,
+    pub(crate) accent: Color,
+    pub(crate) ok: Color,
+    pub(crate) warn: Color,
+    pub(crate) bad: Color,
+    pub(crate) dim: Color,
+    pub(crate) track: Color,
 }
 
 impl Look {
-    fn from(s: &Settings) -> Self {
+    pub(crate) fn from(s: &Settings) -> Self {
         let def = Settings::default();
         let get = |k: &str| -> Color {
             s.colors
@@ -113,7 +127,7 @@ impl Look {
         }
     }
 
-    fn level_color(&self, level: Level) -> Color {
+    pub(crate) fn level_color(&self, level: Level) -> Color {
         match level {
             Level::Ok => self.ok,
             Level::Warn => self.warn,
@@ -122,13 +136,12 @@ impl Look {
         }
     }
 
-    /// La barra usa el color del nivel; el ajuste "bar" aplica cuando la fila no tiene nivel.
-    fn bar_color(&self, level: Level) -> Color {
+    /// La barra usa el ajuste "bar" en estado normal o sin nivel; en aviso y crítico usa warn/bad.
+    pub(crate) fn bar_color(&self, level: Level) -> Color {
         match level {
-            Level::Ok => self.ok,
+            Level::Ok | Level::None => self.bar,
             Level::Warn => self.warn,
             Level::Bad => self.bad,
-            Level::None => self.bar,
         }
     }
 }
@@ -170,6 +183,9 @@ struct WidgetState {
     backbuf: Option<Bitmap>,
     backbuf_dirty: bool,
     hits: Vec<Hit>,
+    hot: Option<u8>,
+    anims: Anims<u8>,
+    anim_timer: bool,
     last_hint: Option<String>,
     tracking_mouse: bool,
     placed: bool,
@@ -283,6 +299,9 @@ pub fn create(initial_view: Option<View>, bench_cb: Option<fn()>) -> HWND {
             backbuf: None,
             backbuf_dirty: true,
             hits: Vec::new(),
+            hot: None,
+            anims: Anims::new(),
+            anim_timer: false,
             last_hint: None,
             tracking_mouse: false,
             placed: false,
@@ -830,16 +849,24 @@ fn show_card(stuck: bool) {
 }
 
 fn hide_card() {
-    let h = WIDGET.with(|w| {
+    let info = WIDGET.with(|w| {
         let mut borrow = w.borrow_mut();
         let st = borrow.as_mut()?;
         st.card_open = false;
         st.card_stuck = false;
-        Some(st.hwnd)
+        st.hot = None;
+        st.anims = Anims::new(); // sin restos de resalte al reaparecer
+        st.backbuf_dirty = true;
+        let stop_anim = st.anim_timer;
+        st.anim_timer = false;
+        Some((st.hwnd, stop_anim))
     });
-    if let Some(h) = h {
+    if let Some((h, stop_anim)) = info {
         unsafe {
             KillTimer(h, TIMER_CARD);
+            if stop_anim {
+                KillTimer(h, TIMER_ANIM);
+            }
         }
         if app::settings().taskbar {
             unsafe {
@@ -1860,8 +1887,26 @@ fn set_tooltip_text(owner: HWND, tip: HWND, text: Option<&str>) {
 // --- Acciones de usuario (siempre sin préstamos de RefCell activos) ---
 
 fn toggle_hidden() {
+    let clear_hot = || {
+        let stop = WIDGET.with(|w| {
+            let mut borrow = w.borrow_mut();
+            let st = borrow.as_mut()?;
+            st.hot = None;
+            st.anims = Anims::new();
+            st.backbuf_dirty = true;
+            let was_running = st.anim_timer;
+            st.anim_timer = false;
+            was_running.then_some(st.hwnd)
+        });
+        if let Some(h) = stop {
+            unsafe {
+                KillTimer(h, TIMER_ANIM);
+            }
+        }
+    };
     let s = app::settings();
     if s.hidden {
+        clear_hot();
         app::change(|x| x.hidden = false);
         show_front();
         return;
@@ -1873,6 +1918,7 @@ fn toggle_hidden() {
         let cap = wide_str(OsStr::new(APP_NAME));
         let res = unsafe { MessageBoxW(hwnd(), msg.as_ptr(), cap.as_ptr(), MB_YESNO | MB_ICONQUESTION) };
         if res == IDYES {
+            clear_hot();
             app::change(|x| {
                 x.pinned = false;
                 x.hidden = true;
@@ -1880,6 +1926,7 @@ fn toggle_hidden() {
         }
         return;
     }
+    clear_hot();
     app::change(|x| x.hidden = true);
 }
 
@@ -2006,16 +2053,18 @@ unsafe extern "system" fn widget_wnd_proc(
             let s = app::settings();
             let look = Look::from(&s);
             let card_mode = s.taskbar && !app::is_bench();
+            let anim_enabled = !app::is_bench() && anim::system_enabled();
 
-            let trigger_bench = WIDGET.with(|w| {
+            let (trigger_bench, timer_op) = WIDGET.with(|w| {
                 let mut borrow = w.borrow_mut();
                 let Some(st) = borrow.as_mut() else {
-                    return false;
+                    return (false, None);
                 };
                 let need_new_buf = st
                     .backbuf
                     .as_ref()
                     .is_none_or(|b| b.width() != cw || b.height() != ch);
+                let mut timer_op = None;
                 if need_new_buf || st.backbuf_dirty {
                     ensure_fonts(st, &s);
                     let mut bmp = if need_new_buf {
@@ -2040,22 +2089,70 @@ unsafe extern "system" fn widget_wnd_proc(
                         card_mode,
                         &mut hits,
                     );
+                    // Resalte suave sobre íconos y acciones tras dibujar el contenido.
+                    st.anims.begin(Instant::now(), anim_enabled);
+                    let radius = (5.0 * st.scale).round();
+                    let dark_bg = look.bg.is_dark();
+                    for hit in &hits {
+                        if let Some(key) = hot_key(&hit.kind) {
+                            let target = if st.hot == Some(key) { 1.0 } else { 0.0 };
+                            let t = st.anims.value(key, target, FAST_MS);
+                            if t > 0.0 {
+                                let alpha = ((if dark_bg { 30.0 } else { 24.0 }) * t)
+                                    .round()
+                                    .clamp(0.0, 255.0) as u8;
+                                if alpha > 0 {
+                                    let overlay = if dark_bg {
+                                        Color::argb(alpha, 255, 255, 255)
+                                    } else {
+                                        Color::argb(alpha, 0, 0, 0)
+                                    };
+                                    c.fill_round(hit.rect, radius, overlay, None);
+                                }
+                            }
+                        }
+                    }
+                    let moving = st.anims.end();
                     drop(c);
                     st.hits = hits;
                     st.backbuf = Some(bmp);
-                    st.backbuf_dirty = false;
+                    st.backbuf_dirty = moving;
+                    if moving && !st.anim_timer {
+                        st.anim_timer = true;
+                        timer_op = Some(true);
+                    } else if !moving && st.anim_timer {
+                        st.anim_timer = false;
+                        timer_op = Some(false);
+                    }
                 }
                 if let Some(ref bmp) = st.backbuf {
                     BitBlt(hdc, 0, 0, cw, ch, bmp.dc(), 0, 0, SRCCOPY);
                 }
-                if st.first_paint {
+                let trig = if st.first_paint {
                     st.first_paint = false;
-                    return st.bench_cb.is_some();
-                }
-                false
+                    st.bench_cb.is_some()
+                } else {
+                    false
+                };
+                (trig, timer_op)
             });
             EndPaint(hwnd, &ps);
 
+            match timer_op {
+                Some(true) => {
+                    if SetTimer(hwnd, TIMER_ANIM, FRAME_MS, None) == 0 {
+                        WIDGET.with(|w| {
+                            if let Some(st) = w.borrow_mut().as_mut() {
+                                st.anim_timer = false;
+                            }
+                        });
+                    }
+                }
+                Some(false) => {
+                    KillTimer(hwnd, TIMER_ANIM);
+                }
+                None => {}
+            }
             if trigger_bench {
                 PostMessageW(hwnd, WM_APP_BENCH, 0, 0);
             }
@@ -2160,10 +2257,10 @@ unsafe extern "system" fn widget_wnd_proc(
             let x = (lparam as i16) as f32;
             let y = ((lparam >> 16) as i16) as f32;
             let s = app::settings();
-            let (need_track, tip_update) = WIDGET.with(|w| {
+            let (need_track, hot_changed, tip_update) = WIDGET.with(|w| {
                 let mut borrow = w.borrow_mut();
                 let Some(st) = borrow.as_mut() else {
-                    return (false, None);
+                    return (false, false, None);
                 };
                 let track = !st.tracking_mouse;
                 st.tracking_mouse = true;
@@ -2174,6 +2271,12 @@ unsafe extern "system" fn widget_wnd_proc(
                     .iter()
                     .find(|h| !matches!(h.kind, HitKind::Hint(_)) && h.rect.contains(x, y))
                     .or_else(|| st.hits.iter().find(|h| h.rect.contains(x, y)));
+                let next_hot = hit.and_then(|h| hot_key(&h.kind));
+                let hot_changed = next_hot != st.hot;
+                if hot_changed {
+                    st.hot = next_hot;
+                    st.backbuf_dirty = true;
+                }
                 let next_hint = hit.map(|h| match &h.kind {
                     HitKind::Hint(t) => t.clone(),
                     HitKind::Pin => "Fijar o soltar encima de otras ventanas".to_string(),
@@ -2190,9 +2293,9 @@ unsafe extern "system" fn widget_wnd_proc(
                 });
                 if next_hint != st.last_hint {
                     st.last_hint = next_hint.clone();
-                    (track, Some((st.tip_hwnd, next_hint)))
+                    (track, hot_changed, Some((st.tip_hwnd, next_hint)))
                 } else {
-                    (track, None)
+                    (track, hot_changed, None)
                 }
             });
             if need_track {
@@ -2204,19 +2307,31 @@ unsafe extern "system" fn widget_wnd_proc(
                 };
                 TrackMouseEvent(&mut tme);
             }
+            if hot_changed {
+                InvalidateRect(hwnd, ptr::null(), 0);
+            }
             if let Some((tip_hwnd, hint)) = tip_update {
                 set_tooltip_text(hwnd, tip_hwnd, hint.as_deref());
             }
             0
         }
         WM_MOUSELEAVE => {
-            let tip_hwnd = WIDGET.with(|w| {
+            let (tip_hwnd, hot_changed) = WIDGET.with(|w| {
                 let mut borrow = w.borrow_mut();
-                let st = borrow.as_mut()?;
+                let Some(st) = borrow.as_mut() else {
+                    return (None, false);
+                };
                 st.tracking_mouse = false;
                 st.last_hint = None;
-                Some(st.tip_hwnd)
+                let hot_changed = st.hot.take().is_some();
+                if hot_changed {
+                    st.backbuf_dirty = true;
+                }
+                (Some(st.tip_hwnd), hot_changed)
             });
+            if hot_changed {
+                InvalidateRect(hwnd, ptr::null(), 0);
+            }
             if let Some(tip) = tip_hwnd {
                 set_tooltip_text(hwnd, tip, None);
             }
@@ -2244,6 +2359,23 @@ unsafe extern "system" fn widget_wnd_proc(
                 }
                 TIMER_STRIP => strip::tick(),
                 TIMER_CARD => card_tick(),
+                TIMER_ANIM => {
+                    // Oculta no recibe WM_PAINT: se detiene aquí para no gastar CPU.
+                    let visible = IsWindowVisible(hwnd) != 0;
+                    if !visible {
+                        KillTimer(hwnd, TIMER_ANIM);
+                    }
+                    WIDGET.with(|w| {
+                        if let Some(st) = w.borrow_mut().as_mut() {
+                            st.backbuf_dirty = true;
+                            if !visible {
+                                st.anim_timer = false;
+                                st.anims = Anims::new();
+                            }
+                        }
+                    });
+                    InvalidateRect(hwnd, ptr::null(), 0);
+                }
                 _ => {}
             }
             0
@@ -2302,6 +2434,7 @@ unsafe extern "system" fn widget_wnd_proc(
             KillTimer(hwnd, TIMER_SAVE);
             KillTimer(hwnd, TIMER_STRIP);
             KillTimer(hwnd, TIMER_CARD);
+            KillTimer(hwnd, TIMER_ANIM);
             WTSUnRegisterSessionNotification(hwnd);
 
             // Drena vistas pendientes en la cola para no fugar memoria si el worker ya las publicó.
@@ -2346,7 +2479,7 @@ mod tests {
     fn bar_color_follows_level_and_falls_back_to_bar_setting() {
         let s = Settings::default();
         let look = Look::from(&s);
-        assert_eq!(look.bar_color(Level::Ok), look.ok);
+        assert_eq!(look.bar_color(Level::Ok), look.bar);
         assert_eq!(look.bar_color(Level::Warn), look.warn);
         assert_eq!(look.bar_color(Level::Bad), look.bad);
         assert_eq!(look.bar_color(Level::None), look.bar);

@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
 use std::mem::{size_of, zeroed};
 use std::ptr;
+use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
@@ -28,25 +29,29 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect,
-    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsWindow, LoadCursorW, LoadImageW,
-    MessageBoxW, MoveWindow, RegisterClassExW, SendMessageW, SetCursor, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, CS_HREDRAW, CS_VREDRAW, EN_CHANGE,
-    EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, ES_LEFT, ES_UPPERCASE, GCLP_HICON, GWLP_WNDPROC,
-    HICON, HMENU, HTCLIENT, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDYES, IMAGE_ICON,
-    LR_DEFAULTSIZE, LR_SHARED, MB_ICONQUESTION, MB_ICONWARNING, MB_YESNO, SWP_NOACTIVATE,
-    SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNA, TPM_LEFTALIGN, TPM_TOPALIGN, TPM_VERTICAL,
-    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DPICHANGED, WM_DRAWITEM,
-    WM_ERASEBKGND, WM_GETICON, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MEASUREITEM,
-    WM_MENUCHAR, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR,
-    WM_SETFONT, WM_SETICON, WNDCLASSEXW, WNDPROC, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
-    WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsWindow, KillTimer, LoadCursorW,
+    LoadImageW, MessageBoxW, MoveWindow, RegisterClassExW, SendMessageW, SetCursor,
+    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
+    CS_HREDRAW, CS_VREDRAW, EN_CHANGE, EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, ES_LEFT,
+    ES_UPPERCASE, GCLP_HICON, GWLP_WNDPROC, HICON, HMENU, HTCLIENT, IDC_ARROW, IDC_CROSS, IDC_HAND,
+    IDC_IBEAM, IDYES, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, MB_ICONQUESTION, MB_ICONWARNING,
+    MB_YESNO, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNA, TPM_LEFTALIGN,
+    TPM_TOPALIGN, TPM_VERTICAL, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
+    WM_DPICHANGED, WM_DRAWITEM, WM_ERASEBKGND, WM_GETICON, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MEASUREITEM, WM_MENUCHAR, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT, WM_SETICON, WM_TIMER, WNDCLASSEXW, WNDPROC,
+    WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_OVERLAPPED,
+    WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 
+use crate::anim::{self, Anims, FAST_MS, FRAME_MS, MOVE_MS};
 use crate::app;
 use crate::config::{is_hex, Consent, Paths, Settings, Startup, THEMES};
-use crate::gfx::{self, Align, Bitmap, Canvas, Color, Font, Rect, Weight};
+use crate::gfx::{self, Align, Bitmap, Canvas, Color, Font, Logo, Rect, Weight};
 use crate::menu::{self, MenuItem, MenuPalette, PopupAnchor};
+use crate::model::Level;
 use crate::util::wide_str;
+use crate::widget;
 
 // Paleta Sk de Ajustes.cs.
 const C_BG: Color = Color::rgb(0x26, 0x26, 0x24);
@@ -74,6 +79,8 @@ const G_FONT: &str = "\u{E8D2}";
 const G_RESET: &str = "\u{E72C}";
 const G_SAVE: &str = "\u{E734}";
 const G_REVOKE: &str = "\u{E74D}";
+// Los glifos de Segoe MDL2 se dibujan ~2 px más altos que el texto.
+const GLYPH_Y_OFF: f32 = 1.0;
 
 const BASE_W: f32 = 920.0;
 const BASE_H: f32 = 640.0;
@@ -90,6 +97,7 @@ const NAV_GROUPS: [&str; 2] = ["Preferencias", "Privacidad"];
 
 const ID_EDIT_SEARCH: usize = 101;
 const ID_EDIT_HEX: usize = 102;
+const TIMER_ANIM: usize = 1;
 const CLASS_NAME: &str = "AIQuotaBarSettingsWindow";
 const APP_TITLE: &str = "AI Quota Bar";
 const APP_VERSION_LABEL: &str = concat!("AI Quota Bar ", env!("CARGO_PKG_VERSION"));
@@ -166,7 +174,7 @@ const ALL_ROWS: [RowSpec; 18] = [
     RowSpec {
         id: RowId::ColorTarget,
         title: "Color que editas",
-        desc: "Tono y saturación en la rueda, brillo en la barra. Un color propio deja el tema como Personalizado.",
+        desc: "La rueda da tono y saturación; la barra, brillo.",
         keywords: "texto fondo barras rueda hex rgb",
         line: true,
     },
@@ -245,7 +253,7 @@ const ALL_ROWS: [RowSpec; 18] = [
     RowSpec {
         id: RowId::Gemini,
         title: "Límites y tokens de Gemini",
-        desc: "Ejecuta `agy usage` para leer los límites y lee los contadores locales de Antigravity. No lee tus credenciales.",
+        desc: "Ejecuta agy usage para leer los límites y lee los contadores locales de Antigravity. No lee tus credenciales.",
         keywords: "gemini antigravity agy limite",
         line: false,
     },
@@ -302,6 +310,18 @@ enum DragTarget {
     Wheel,
     Bright,
     Scroll { grab_offset: f32 },
+    Press(HitTarget),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AnimKey {
+    Hover(HitTarget),
+    Press(HitTarget),
+    Toggle(RowId),
+    Nav,
+    Style,
+    ColorTarget,
+    Opacity,
 }
 
 // Acciones que disparan cambios de app o diálogos modales: siempre se ejecutan fuera de cualquier borrow de UI.
@@ -349,17 +369,17 @@ struct Fonts {
 
 impl Fonts {
     fn new(scale: f32, user_font: &str) -> Self {
-        let pt = |p: f32| p * (96.0 / 72.0) * scale;
+        let pt = |p: f32| (p * (96.0 / 72.0) * scale).round();
         Self {
             scale,
-            title: Font::new("Segoe UI", pt(15.0), Weight::Bold),
+            title: Font::new("Segoe UI", pt(15.0), Weight::SemiBold),
             group: Font::new("Segoe UI", pt(11.0), Weight::SemiBold),
             row_title: Font::new("Segoe UI", pt(10.0), Weight::SemiBold),
             desc: Font::new("Segoe UI", pt(9.0), Weight::Regular),
             body: Font::new("Segoe UI", pt(9.5), Weight::Regular),
             mono: Font::new("Consolas", pt(10.0), Weight::Regular),
             glyph: Font::new("Segoe MDL2 Assets", pt(11.0), Weight::Regular),
-            small: Font::new("Segoe UI", pt(8.5), Weight::Regular),
+            small: Font::new("Segoe UI", pt(9.0), Weight::Regular),
             font_btn: Font::new(user_font, pt(10.0), Weight::Regular),
             font_btn_family: user_font.to_string(),
         }
@@ -367,7 +387,7 @@ impl Fonts {
 
     fn ensure_user_font(&mut self, family: &str) {
         if self.font_btn_family != family {
-            let size = 10.0 * (96.0 / 72.0) * self.scale;
+            let size = (10.0 * (96.0 / 72.0) * self.scale).round();
             self.font_btn = Font::new(family, size, Weight::Regular);
             self.font_btn_family = family.to_string();
         }
@@ -541,7 +561,7 @@ fn compute_layout(
 
     // --- Barra lateral ---
     let item_w = side_w - px(32.0, k);
-    let search_box = Rect::new(px(16.0, k), px(16.0, k), item_w, px(38.0, k));
+    let search_box = Rect::new(px(16.0, k), px(16.0, k), item_w, px(36.0, k));
     let edit_h = (measure_canvas.measure("Ag", &fonts.body).1 + 2.0).min(search_box.h - px(8.0, k));
     let search_edit = Rect::new(
         search_box.x + px(36.0, k),
@@ -554,12 +574,14 @@ fn compute_layout(
     lo.hits.push((search_box, HitTarget::SearchBox));
     lo.tab_order.push((FocusId::Search, None));
 
-    let mut sy = px(70.0, k);
+    let row_h = px(36.0, k);
+    let row_pitch = px(40.0, k);
+    let mut sy = px(76.0, k);
     let mut last_group: Option<usize> = None;
     for (i, &(_, _, grp)) in NAV_ITEMS.iter().enumerate() {
         if last_group != Some(grp) {
             if i > 0 {
-                sy += px(10.0, k);
+                sy += px(24.0, k) - (row_pitch - row_h);
             }
             last_group = Some(grp);
             let gh = measure_canvas.measure(NAV_GROUPS[grp], &fonts.small).1;
@@ -567,23 +589,29 @@ fn compute_layout(
                 NAV_GROUPS[grp],
                 Rect::new(px(20.0, k), sy, item_w - px(8.0, k), gh),
             ));
-            sy += px(26.0, k);
+            sy += gh + px(8.0, k);
         }
-        let r = Rect::new(px(16.0, k), sy, item_w, px(38.0, k));
+        let r = Rect::new(px(16.0, k), sy, item_w, row_h);
         lo.nav_rects[i] = r;
         lo.hits.push((r, HitTarget::Nav(i)));
         lo.tab_order.push((FocusId::Nav(i), None));
-        sy += px(40.0, k);
+        sy += row_pitch;
     }
 
+    let close_h = px(36.0, k);
+    let close_btn = Rect::new(
+        px(16.0, k),
+        client_h - px(16.0, k) - close_h,
+        item_w,
+        close_h,
+    );
     let brand_h = measure_canvas.measure(APP_VERSION_LABEL, &fonts.small).1;
     lo.brand_rect = Rect::new(
         px(20.0, k),
-        client_h - px(82.0, k),
+        close_btn.y - px(8.0, k) - brand_h,
         item_w - px(8.0, k),
         brand_h,
     );
-    let close_btn = Rect::new(px(16.0, k), client_h - px(56.0, k), item_w, px(36.0, k));
     lo.close_btn = close_btn;
     lo.hits.push((close_btn, HitTarget::Close));
 
@@ -685,7 +713,7 @@ fn compute_layout(
             }
         }
         if found == 0 {
-            let msg = format!("Sin resultados para «{}».", q_trimmed);
+            let msg = format!("Sin resultados para «{}»", q_trimmed);
             let pt = px(8.0, k);
             let th = measure_canvas.measure_wrapped(&msg, &fonts.body, row_w).1;
             protos.push(Proto::Text(TextKind::Empty, msg, pt, pt + th + px(8.0, k)));
@@ -698,7 +726,6 @@ fn compute_layout(
                 push_row(&mut protos, RowId::Theme);
                 push_row(&mut protos, RowId::Font);
                 push_row(&mut protos, RowId::Opacity);
-                push_group(&mut protos, "Restablecer");
                 push_row(&mut protos, RowId::ResetLook);
             }
             1 => {
@@ -861,10 +888,10 @@ fn compute_layout(
                     size,
                 );
                 let preview = Rect::new(
-                    content_x + size + px(82.0, k),
-                    y + px(20.0, k),
-                    px(56.0, k),
-                    size - px(8.0, k),
+                    content_x + px(302.0, k),
+                    bright.y,
+                    (row_w - px(302.0, k)).max(0.0),
+                    bright.h,
                 );
                 let hex_box = Rect::new(
                     content_x + px(40.0, k),
@@ -1024,12 +1051,38 @@ struct PaintArgs<'a> {
     hsv: (f64, f64, f64),
     wheel_bmp: &'a Bitmap,
     hover: Option<HitTarget>,
+    pressed: Option<HitTarget>,
     focus: Option<FocusId>,
     show_focus_ring: bool,
     draw_edit_text: bool,
 }
 
-fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>) {
+fn lerp_rect(a: Rect, b: Rect, t: f32) -> Rect {
+    Rect::new(
+        a.x + (b.x - a.x) * t,
+        a.y + (b.y - a.y) * t,
+        a.w + (b.w - a.w) * t,
+        a.h + (b.h - a.h) * t,
+    )
+}
+
+fn anim_hover(an: &mut Anims<AnimKey>, a: &PaintArgs<'_>, target: HitTarget) -> f32 {
+    an.value(
+        AnimKey::Hover(target),
+        if a.hover == Some(target) { 1.0 } else { 0.0 },
+        FAST_MS,
+    )
+}
+
+fn anim_press(an: &mut Anims<AnimKey>, a: &PaintArgs<'_>, target: HitTarget) -> f32 {
+    an.value(
+        AnimKey::Press(target),
+        if a.pressed == Some(target) { 1.0 } else { 0.0 },
+        FAST_MS,
+    )
+}
+
+fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
     let k = a.scale;
     let lo = a.layout;
     let f = a.fonts;
@@ -1051,11 +1104,12 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>) {
     if search_focused {
         draw_focus_ring(c, sb, px(8.0, k));
     }
+    let gy = px(GLYPH_Y_OFF, k);
     c.text(
         G_SEARCH,
         &f.glyph,
         C_MUTED,
-        Rect::new(sb.x + px(10.0, k), sb.y, px(20.0, k), sb.h),
+        Rect::new(sb.x + px(10.0, k), sb.y + gy, px(20.0, k), sb.h),
         Align::Near,
         Align::Center,
     );
@@ -1081,30 +1135,49 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>) {
         c.text(label, &f.small, C_MUTED, rect, Align::Near, Align::Near);
     }
     let searching = !a.query.trim().is_empty();
-    for (i, &(label, glyph, _)) in NAV_ITEMS.iter().enumerate() {
-        let r = lo.nav_rects[i];
-        let active = !searching && a.page == i;
-        let hovered = a.hover == Some(HitTarget::Nav(i));
-        if active || hovered {
+    let max_nav = lo.nav_rects.len().saturating_sub(1);
+    let nav_pos = if !searching {
+        Some(an.value(AnimKey::Nav, a.page.min(max_nav) as f32, MOVE_MS))
+    } else {
+        None
+    };
+    let mut nav_active = [0.0f32; 4];
+    for (i, slot) in nav_active.iter_mut().enumerate() {
+        let active_t = nav_pos.map_or(0.0, |pos| (1.0 - (pos - i as f32).abs()).max(0.0));
+        *slot = active_t;
+        let hover_t = anim_hover(an, a, HitTarget::Nav(i));
+        let alpha = (hover_t * (1.0 - active_t) * 255.0).round().clamp(0.0, 255.0) as u8;
+        if alpha > 0 {
             c.fill_round(
-                r,
+                lo.nav_rects[i],
                 px(8.0, k),
-                if active { C_HOVER } else { C_NAV_HOVER },
+                C_NAV_HOVER.with_alpha(alpha),
                 None,
             );
         }
+    }
+    if let Some(pos) = nav_pos {
+        let clamped = pos.clamp(0.0, max_nav as f32);
+        let i0 = (clamped.floor() as usize).min(max_nav);
+        let i1 = (clamped.ceil() as usize).min(max_nav);
+        let pill = lerp_rect(lo.nav_rects[i0], lo.nav_rects[i1], clamped - i0 as f32);
+        c.fill_round(pill, px(8.0, k), C_HOVER, None);
+    }
+    for (i, &(label, glyph, _)) in NAV_ITEMS.iter().enumerate() {
+        let r = lo.nav_rects[i];
+        let active_t = nav_active[i];
         c.text(
             glyph,
             &f.glyph,
-            if active { C_TEXT } else { C_MUTED },
-            Rect::new(r.x + px(12.0, k), r.y, px(24.0, k), r.h),
+            Color::mix(C_MUTED, C_TEXT, active_t),
+            Rect::new(r.x + px(12.0, k), r.y + gy, px(24.0, k), r.h),
             Align::Near,
             Align::Center,
         );
         c.text(
             label,
             &f.body,
-            if active { C_TEXT } else { C_NAV_IDLE },
+            Color::mix(C_NAV_IDLE, C_TEXT, active_t),
             Rect::new(r.x + px(44.0, k), r.y, r.w - px(48.0, k), r.h),
             Align::Near,
             Align::Center,
@@ -1123,6 +1196,8 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>) {
         Align::Near,
         Align::Near,
     );
+    let close_hover = anim_hover(an, a, HitTarget::Close);
+    let close_press = anim_press(an, a, HitTarget::Close);
     draw_button(
         c,
         lo.close_btn,
@@ -1133,7 +1208,8 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>) {
         k,
         false,
         false,
-        a.hover == Some(HitTarget::Close),
+        close_hover,
+        close_press,
         a.show_focus_ring && a.focus == Some(FocusId::Close),
     );
 
@@ -1213,12 +1289,18 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>) {
                 match *id {
                     RowId::Style => {
                         let sel = if a.settings.style == "clasico" { 1 } else { 0 };
+                        let pos = an.value(AnimKey::Style, sel as f32, MOVE_MS);
+                        let hovers = [
+                            anim_hover(an, a, HitTarget::StyleSeg(0)),
+                            anim_hover(an, a, HitTarget::StyleSeg(1)),
+                        ];
                         draw_segmented(
                             c,
                             *ctrl_rect,
                             &["Moderno", "Clásico"],
                             None,
-                            sel,
+                            pos,
+                            &hovers,
                             &f.body,
                             k,
                             focused,
@@ -1226,6 +1308,8 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>) {
                     }
                     RowId::Theme => {
                         let label = a.settings.theme.as_deref().unwrap_or("Personalizado");
+                        let hover_t = anim_hover(an, a, HitTarget::ThemeBtn);
+                        let press_t = 0.0; // abre el menú al presionar
                         draw_button(
                             c,
                             *ctrl_rect,
@@ -1236,12 +1320,15 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>) {
                             k,
                             true,
                             false,
-                            a.hover == Some(HitTarget::ThemeBtn),
+                            hover_t,
+                            press_t,
                             focused,
                         );
                     }
                     RowId::Font => {
                         let label = format!("{} · {} pt", a.settings.font, a.settings.font_size);
+                        let hover_t = anim_hover(an, a, HitTarget::FontBtn);
+                        let press_t = 0.0; // abre el diálogo al presionar
                         draw_button(
                             c,
                             *ctrl_rect,
@@ -1252,15 +1339,17 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>) {
                             k,
                             true,
                             false,
-                            a.hover == Some(HitTarget::FontBtn),
+                            hover_t,
+                            press_t,
                             focused,
                         );
                     }
                     RowId::Opacity => {
                         let step = opacity_step(a.settings.opacity);
+                        let anim_step = an.value(AnimKey::Opacity, step as f32, FAST_MS);
                         let slider_r =
                             Rect::new(ctrl_rect.x, ctrl_rect.y, px(180.0, k), ctrl_rect.h);
-                        draw_slider(c, slider_r, step, 7, k, focused);
+                        draw_slider(c, slider_r, anim_step, 7, k, focused);
                         let pct = format!("{} %", step * 10);
                         c.text(
                             &pct,
@@ -1277,6 +1366,8 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>) {
                         );
                     }
                     RowId::ResetLook => {
+                        let hover_t = anim_hover(an, a, HitTarget::ResetBtn);
+                        let press_t = anim_press(an, a, HitTarget::ResetBtn);
                         draw_button(
                             c,
                             *ctrl_rect,
@@ -1287,7 +1378,8 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>) {
                             k,
                             false,
                             false,
-                            a.hover == Some(HitTarget::ResetBtn),
+                            hover_t,
+                            press_t,
                             focused,
                         );
                     }
@@ -1297,18 +1389,27 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>) {
                             color_or(a.settings, "bg"),
                             color_or(a.settings, "bar"),
                         ];
+                        let pos = an.value(AnimKey::ColorTarget, a.edit_key_idx.min(2) as f32, MOVE_MS);
+                        let hovers = [
+                            anim_hover(an, a, HitTarget::ColorSeg(0)),
+                            anim_hover(an, a, HitTarget::ColorSeg(1)),
+                            anim_hover(an, a, HitTarget::ColorSeg(2)),
+                        ];
                         draw_segmented(
                             c,
                             *ctrl_rect,
                             &["Texto", "Fondo", "Barras"],
                             Some(&dots),
-                            a.edit_key_idx.min(2),
+                            pos,
+                            &hovers,
                             &f.body,
                             k,
                             focused,
                         );
                     }
                     RowId::Favorites => {
+                        let hover_t = anim_hover(an, a, HitTarget::SaveFavBtn);
+                        let press_t = anim_press(an, a, HitTarget::SaveFavBtn);
                         draw_button(
                             c,
                             *ctrl_rect,
@@ -1319,35 +1420,40 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>) {
                             k,
                             false,
                             false,
-                            a.hover == Some(HitTarget::SaveFavBtn),
+                            hover_t,
+                            press_t,
                             focused,
                         );
                     }
-                    RowId::Usage => draw_toggle(c, *ctrl_rect, true, false, k, false),
-                    RowId::Taskbar => {
-                        draw_toggle(c, *ctrl_rect, a.settings.taskbar, true, k, focused)
-                    }
-                    RowId::Pinned => {
-                        draw_toggle(c, *ctrl_rect, a.settings.pinned, true, k, focused)
-                    }
-                    RowId::Minimized => {
-                        draw_toggle(c, *ctrl_rect, a.settings.minimized, true, k, focused)
-                    }
-                    RowId::ShowClaude => {
-                        draw_toggle(c, *ctrl_rect, a.settings.show_claude, true, k, focused)
-                    }
-                    RowId::ShowGemini => {
-                        draw_toggle(c, *ctrl_rect, a.settings.show_gemini, true, k, focused)
-                    }
-                    RowId::Startup => draw_toggle(c, *ctrl_rect, a.startup, true, k, focused),
-                    RowId::Account => {
-                        draw_toggle(c, *ctrl_rect, a.consent.account, true, k, focused)
-                    }
-                    RowId::Plan => draw_toggle(c, *ctrl_rect, a.consent.plan, true, k, focused),
-                    RowId::Gemini => {
-                        draw_toggle(c, *ctrl_rect, a.consent.gemini, true, k, focused)
+                    RowId::Usage => draw_toggle(c, *ctrl_rect, 1.0, false, 0.0, k, false),
+                    RowId::Taskbar
+                    | RowId::Pinned
+                    | RowId::Minimized
+                    | RowId::ShowClaude
+                    | RowId::ShowGemini
+                    | RowId::Startup
+                    | RowId::Account
+                    | RowId::Plan
+                    | RowId::Gemini => {
+                        let on = match *id {
+                            RowId::Taskbar => a.settings.taskbar,
+                            RowId::Pinned => a.settings.pinned,
+                            RowId::Minimized => a.settings.minimized,
+                            RowId::ShowClaude => a.settings.show_claude,
+                            RowId::ShowGemini => a.settings.show_gemini,
+                            RowId::Startup => a.startup,
+                            RowId::Account => a.consent.account,
+                            RowId::Plan => a.consent.plan,
+                            RowId::Gemini => a.consent.gemini,
+                            _ => false,
+                        };
+                        let t = an.value(AnimKey::Toggle(*id), if on { 1.0 } else { 0.0 }, MOVE_MS);
+                        let hover_t = anim_hover(an, a, HitTarget::Toggle(*id));
+                        draw_toggle(c, *ctrl_rect, t, true, hover_t, k, focused);
                     }
                     RowId::Revoke => {
+                        let hover_t = anim_hover(an, a, HitTarget::RevokeBtn);
+                        let press_t = anim_press(an, a, HitTarget::RevokeBtn);
                         draw_button(
                             c,
                             *ctrl_rect,
@@ -1358,7 +1464,8 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>) {
                             k,
                             false,
                             true,
-                            a.hover == Some(HitTarget::RevokeBtn),
+                            hover_t,
+                            press_t,
                             focused,
                         );
                     }
@@ -1427,18 +1534,22 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>) {
                     Some(Color::BLACK),
                 );
 
-                // Muestra del color actual
-                c.fill_round(
-                    Rect::new(
-                        preview.x + 0.5,
-                        preview.y + 0.5,
-                        preview.w - 1.0,
-                        preview.h - 1.0,
-                    ),
-                    px(8.0, k),
-                    cur_col,
-                    Some(C_LINE),
-                );
+                // Vista previa en vivo del widget (o muestra plana si el espacio es estrecho)
+                if preview.w < px(160.0, k) {
+                    c.fill_round(
+                        Rect::new(
+                            preview.x + 0.5,
+                            preview.y + 0.5,
+                            preview.w - 1.0,
+                            preview.h - 1.0,
+                        ),
+                        px(8.0, k),
+                        cur_col,
+                        Some(C_LINE),
+                    );
+                } else {
+                    draw_widget_preview(c, *preview, content_clip, a.settings, f, k);
+                }
 
                 // Hex + caja + RGB
                 c.text("Hex", &f.body, C_MUTED, *hex_label, Align::Near, Align::Center);
@@ -1492,11 +1603,8 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>) {
                 } else {
                     for (i, (cr, hexv)) in cells.iter().enumerate() {
                         let col = Color::from_hex(hexv).unwrap_or(Color::BLACK);
-                        let border = if a.hover == Some(HitTarget::FavCell(i)) {
-                            C_TEXT
-                        } else {
-                            C_LINE
-                        };
+                        let hover_t = anim_hover(an, a, HitTarget::FavCell(i));
+                        let border = Color::mix(C_LINE, C_TEXT, hover_t);
                         c.fill_round(*cr, px(7.0, k), col, Some(border));
                     }
                 }
@@ -1512,13 +1620,149 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>) {
             a.hover,
             Some(HitTarget::ScrollThumb | HitTarget::ScrollTrack)
         );
+        let hot_t = an.value(
+            AnimKey::Hover(HitTarget::ScrollThumb),
+            if hot { 1.0 } else { 0.0 },
+            FAST_MS,
+        );
         c.fill_round(
             thumb,
             thumb.w / 2.0,
-            if hot { C_MUTED } else { C_OFF },
+            Color::mix(C_OFF, C_MUTED, hot_t),
             None,
         );
     }
+}
+
+fn intersect_rect(a: Rect, b: Rect) -> Rect {
+    let x0 = a.x.max(b.x);
+    let y0 = a.y.max(b.y);
+    let x1 = a.right().min(b.right());
+    let y1 = a.bottom().min(b.bottom());
+    Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
+}
+
+/// Tarjeta estática con aspecto real del widget para previsualizar los colores elegidos.
+fn draw_widget_preview(
+    c: &mut Canvas<'_>,
+    area: Rect,
+    content_clip: Rect,
+    settings: &Settings,
+    fonts: &Fonts,
+    k: f32,
+) {
+    let lbl_h = c.measure("Vista previa", &fonts.small).1;
+    c.text(
+        "Vista previa",
+        &fonts.small,
+        C_MUTED,
+        Rect::new(area.x, area.y, area.w, lbl_h),
+        Align::Near,
+        Align::Near,
+    );
+
+    let card_y = area.y + lbl_h + px(8.0, k);
+    let card = Rect::new(area.x, card_y, area.w, (area.bottom() - card_y).max(1.0));
+    let look = widget::Look::from(settings);
+    c.fill_round(
+        Rect::new(card.x + 0.5, card.y + 0.5, card.w - 1.0, card.h - 1.0),
+        px(8.0, k),
+        look.bg,
+        Some(C_LINE),
+    );
+
+    let inner_clip = intersect_rect(
+        Rect::new(
+            card.x + 1.0,
+            card.y + 1.0,
+            (card.w - 2.0).max(0.0),
+            (card.h - 2.0).max(0.0),
+        ),
+        content_clip,
+    );
+    if inner_clip.w <= 0.0 || inner_clip.h <= 0.0 {
+        return;
+    }
+
+    const SAMPLES: [(Logo, &str, [(&str, u32); 2]); 2] = [
+        (Logo::Claude, "Claude", [("5 h", 59), ("Semana", 31)]),
+        (Logo::Gemini, "Gemini", [("5 h", 7), ("Semana", 12)]),
+    ];
+
+    let pad = px(12.0, k);
+    let inner_x = card.x + pad;
+    let inner_y = card.y + pad;
+    let inner_w = (card.w - 2.0 * pad).max(1.0);
+    let inner_h = (card.h - 2.0 * pad).max(1.0);
+
+    let font = &fonts.font_btn;
+    let logo_sz = px(13.0, k);
+    let logo_gap = px(6.0, k);
+    let col_gap = px(8.0, k);
+    let bar_h = px(5.0, k).max(2.0);
+    let prov_gap = px(10.0, k);
+    let slot_h = ((inner_h - prov_gap) / 6.0).max(px(14.0, k));
+
+    let label_w = c.measure("5 h", font).0.max(c.measure("Semana", font).0);
+    let pct_w = c.measure("100%", font).0;
+    let bar_x = inner_x + label_w + col_gap;
+    let bar_w = (inner_w - label_w - pct_w - 2.0 * col_gap).max(px(16.0, k));
+    let pct_x = inner_x + inner_w - pct_w;
+    let dark_bg = look.bg.is_dark();
+    let bar_col = look.bar_color(Level::Ok);
+    let pct_col = look.level_color(Level::Ok);
+
+    c.clip(inner_clip);
+    let mut y = inner_y;
+    for (pi, (logo, name, rows)) in SAMPLES.iter().enumerate() {
+        if pi > 0 {
+            y += prov_gap;
+        }
+        let ly = y + ((slot_h - logo_sz) / 2.0).round();
+        gfx::draw_logo(c, *logo, Rect::new(inner_x, ly, logo_sz, logo_sz), dark_bg);
+        c.text(
+            name,
+            font,
+            look.fg,
+            Rect::new(
+                inner_x + logo_sz + logo_gap,
+                y,
+                (inner_w - logo_sz - logo_gap).max(1.0),
+                slot_h,
+            ),
+            Align::Near,
+            Align::Center,
+        );
+        y += slot_h;
+
+        for (label, pct) in rows {
+            c.text(
+                label,
+                font,
+                look.fg,
+                Rect::new(inner_x, y, label_w + 2.0, slot_h),
+                Align::Near,
+                Align::Center,
+            );
+            let by = y + ((slot_h - bar_h) / 2.0).floor();
+            c.fill_rect(Rect::new(bar_x, by, bar_w, bar_h), look.track);
+            let fw = (bar_w * (*pct as f32 / 100.0)).round();
+            if fw > 0.0 {
+                c.fill_rect(Rect::new(bar_x, by, fw, bar_h), bar_col);
+            }
+            let pct_txt = format!("{}%", pct);
+            c.text(
+                &pct_txt,
+                font,
+                pct_col,
+                Rect::new(pct_x, y, pct_w, slot_h),
+                Align::Far,
+                Align::Center,
+            );
+            y += slot_h;
+        }
+    }
+    c.clip(content_clip);
 }
 
 fn draw_focus_ring(c: &mut Canvas<'_>, r: Rect, radius: f32) {
@@ -1531,27 +1775,30 @@ fn draw_focus_ring(c: &mut Canvas<'_>, r: Rect, radius: f32) {
     );
 }
 
-fn draw_toggle(c: &mut Canvas<'_>, r: Rect, on: bool, enabled: bool, k: f32, focused: bool) {
+fn draw_toggle(
+    c: &mut Canvas<'_>,
+    r: Rect,
+    t: f32,
+    enabled: bool,
+    hover_t: f32,
+    k: f32,
+    focused: bool,
+) {
     let pill = Rect::new(r.x + 1.0, r.y + 1.0, r.w - 3.0, r.h - 3.0);
     // Deshabilitado y activo (permiso necesario): teal atenuado.
-    let fill = if on {
-        if enabled {
-            C_ACCENT
-        } else {
-            C_ACCENT.with_alpha(120)
-        }
-    } else if enabled {
-        C_OFF
+    let fill = if enabled {
+        let base = Color::mix(C_OFF, C_ACCENT, t);
+        Color::mix(base, Color::WHITE, 0.10 * hover_t)
+    } else if t >= 0.5 {
+        C_ACCENT.with_alpha(120)
     } else {
         C_LINE
     };
     c.fill_round(pill, pill.h / 2.0, fill, None);
     let d = pill.h - px(6.0, k);
-    let kx = if on {
-        pill.right() - d - px(3.0, k)
-    } else {
-        pill.x + px(3.0, k)
-    };
+    let x_off = pill.x + px(3.0, k);
+    let x_on = pill.right() - d - px(3.0, k);
+    let kx = x_off + (x_on - x_off) * t.clamp(0.0, 1.0);
     c.fill_ellipse(
         Rect::new(kx, pill.y + px(3.0, k), d, d),
         if enabled { Color::WHITE } else { C_MUTED },
@@ -1567,11 +1814,15 @@ fn draw_segmented(
     r: Rect,
     items: &[&str],
     dots: Option<&[Color]>,
-    sel: usize,
+    pos: f32,
+    hovers: &[f32],
     font: &Font,
     k: f32,
     focused: bool,
 ) {
+    if items.is_empty() {
+        return;
+    }
     c.fill_round(
         Rect::new(r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0),
         px(8.0, k),
@@ -1579,6 +1830,13 @@ fn draw_segmented(
         Some(C_LINE),
     );
     let seg_w = (r.w - px(6.0, k)) / items.len() as f32;
+    let pill = Rect::new(
+        r.x + px(3.0, k) + pos * seg_w,
+        r.y + px(3.0, k),
+        seg_w,
+        r.h - px(6.0, k),
+    );
+    c.fill_round(pill, px(6.0, k), C_ACTIVE, None);
     for (i, &label) in items.iter().enumerate() {
         let sr = Rect::new(
             r.x + px(3.0, k) + i as f32 * seg_w,
@@ -1586,18 +1844,19 @@ fn draw_segmented(
             seg_w,
             r.h - px(6.0, k),
         );
-        if i == sel {
-            c.fill_round(sr, px(6.0, k), C_ACTIVE, None);
-        }
-        let tc = if i == sel { C_TEXT } else { C_MUTED };
+        let active_t = (1.0 - (pos - i as f32).abs()).max(0.0);
+        let hover_t = hovers.get(i).copied().unwrap_or(0.0);
+        let tc = Color::mix(C_MUTED, C_TEXT, active_t.max(hover_t));
         if let Some(dot_cols) = dots {
             let dot = px(10.0, k);
             let gap = px(6.0, k);
             let tw = c.measure(label, font).0;
             let start = sr.x + ((sr.w - dot - gap - tw) / 2.0).max(px(4.0, k));
             let dr = Rect::new(start, sr.y + (sr.h - dot) / 2.0, dot, dot);
-            c.fill_ellipse(dr, dot_cols[i]);
-            c.stroke_ellipse(dr, C_MUTED, 1.0);
+            if let Some(&dot_col) = dot_cols.get(i) {
+                c.fill_ellipse(dr, dot_col);
+                c.stroke_ellipse(dr, C_MUTED, 1.0);
+            }
             c.text(
                 label,
                 font,
@@ -1615,11 +1874,11 @@ fn draw_segmented(
     }
 }
 
-fn draw_slider(c: &mut Canvas<'_>, r: Rect, val: i32, max: i32, k: f32, focused: bool) {
+fn draw_slider(c: &mut Canvas<'_>, r: Rect, val: f32, max: i32, k: f32, focused: bool) {
     let pad = px(9.0, k);
     let cy = r.y + r.h / 2.0;
     let w = (r.w - 2.0 * pad).max(1.0);
-    let frac = (val as f32 / max.max(1) as f32).clamp(0.0, 1.0);
+    let frac = (val / max.max(1) as f32).clamp(0.0, 1.0);
     let x = r.x + pad + w * frac;
     let th = px(4.0, k);
     c.fill_round(
@@ -1655,7 +1914,8 @@ fn draw_button(
     k: f32,
     dropdown: bool,
     danger: bool,
-    hovered: bool,
+    hover_t: f32,
+    press_t: f32,
     focused: bool,
 ) {
     let border = if danger {
@@ -1663,7 +1923,7 @@ fn draw_button(
     } else {
         C_LINE
     };
-    let fill = if hovered { C_HOVER } else { C_CTRL };
+    let fill = Color::mix(Color::mix(C_CTRL, C_HOVER, hover_t), C_ACTIVE, press_t);
     c.fill_round(
         Rect::new(r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0),
         px(8.0, k),
@@ -1671,6 +1931,7 @@ fn draw_button(
         Some(border),
     );
     let tc = if danger { C_DANGER } else { C_TEXT };
+    let gy = px(GLYPH_Y_OFF, k);
     if dropdown {
         let avail = (r.w - px(46.0, k)).max(px(16.0, k));
         let shown = fit_ellipsis(c, text, font, avail);
@@ -1686,7 +1947,7 @@ fn draw_button(
             glyph.unwrap_or(G_CHEVRON),
             glyph_font,
             C_MUTED,
-            Rect::new(r.right() - px(36.0, k), r.y, px(24.0, k), r.h),
+            Rect::new(r.right() - px(36.0, k), r.y + gy, px(24.0, k), r.h),
             Align::Center,
             Align::Center,
         );
@@ -1701,7 +1962,7 @@ fn draw_button(
                 g,
                 glyph_font,
                 tc,
-                Rect::new(x, r.y, gw, r.h),
+                Rect::new(x, r.y + gy, gw, r.h),
                 Align::Near,
                 Align::Center,
             );
@@ -1821,6 +2082,8 @@ struct SettingsWin {
     brush_ctrl: GdiBrush,
     font_search_gdi: GdiFont,
     font_hex_gdi: GdiFont,
+    anims: Anims<AnimKey>,
+    anim_timer: bool,
 }
 
 impl SettingsWin {
@@ -1878,6 +2141,8 @@ impl SettingsWin {
             brush_ctrl: GdiBrush::new(C_CTRL),
             font_search_gdi: GdiFont::new("Segoe UI", 9.5, scale),
             font_hex_gdi: GdiFont::new("Consolas", 10.0, scale),
+            anims: Anims::new(),
+            anim_timer: false,
         }
     }
 
@@ -1937,7 +2202,12 @@ impl SettingsWin {
         }
     }
 
-    fn paint_backbuf(&mut self, settings: &Settings, consent: &Consent) {
+    fn paint_backbuf(&mut self, settings: &Settings, consent: &Consent) -> bool {
+        let pressed = match self.drag {
+            Some(DragTarget::Press(t)) if self.hover == Some(t) => Some(t),
+            _ => None,
+        };
+        self.anims.begin(Instant::now(), anim::system_enabled());
         let mut canvas = self.backbuf.canvas();
         let args = PaintArgs {
             layout: &self.layout,
@@ -1952,11 +2222,14 @@ impl SettingsWin {
             hsv: self.hsv,
             wheel_bmp: &self.wheel_cache,
             hover: self.hover,
+            pressed,
             focus: self.focus,
             show_focus_ring: self.show_focus_ring,
             draw_edit_text: false,
         };
-        paint_all(&mut canvas, &args);
+        paint_all(&mut canvas, &args, &mut self.anims);
+        drop(canvas);
+        self.anims.end()
     }
 }
 
@@ -2200,11 +2473,14 @@ pub fn render_page(page: usize, scale: f32) -> Bitmap {
             hsv,
             wheel_bmp: &wheel_bmp,
             hover: None,
+            pressed: None,
             focus: None,
             show_focus_ring: false,
             draw_edit_text: true,
         };
-        paint_all(&mut canvas, &args);
+        let mut anims = Anims::new();
+        anims.begin(Instant::now(), false);
+        paint_all(&mut canvas, &args, &mut anims);
     }
     bmp
 }
@@ -2819,7 +3095,7 @@ fn update_drag(w: &mut SettingsWin, x: f32, y: f32, settings: &Settings) -> Acti
             }
             Action::None
         }
-        None => Action::None,
+        Some(DragTarget::Press(_)) | None => Action::None,
     }
 }
 
@@ -2833,32 +3109,34 @@ fn handle_lbutton_down(hwnd: HWND, x: f32, y: f32) {
     }
     let settings = app::settings();
     let consent = app::consent();
-    let (capture, focus_edit, focus_main, need_sync, scrolled, act) = UI.with(|cell| {
+    let (capture, focus_edit, focus_main, need_sync, scrolled, need_inv, act) = UI.with(|cell| {
         let mut borrow = cell.borrow_mut();
         let Some(w) = borrow.as_mut() else {
-            return (false, None, false, false, false, Action::None);
+            return (false, None, false, false, false, false, Action::None);
         };
         let hit = w.hit_test(x, y);
         w.show_focus_ring = false;
         match hit {
             Some(HitTarget::SearchBox) => {
                 w.focus = Some(FocusId::Search);
-                (false, Some(w.search_hwnd), false, false, false, Action::None)
+                (false, Some(w.search_hwnd), false, false, false, false, Action::None)
             }
             Some(HitTarget::HexBox) => {
                 w.focus = Some(FocusId::Hex);
                 let prev = w.scroll_y;
                 w.ensure_focus_visible(FocusId::Hex, &settings);
                 let scrolled = (w.scroll_y - prev).abs() > 0.5;
-                (false, Some(w.hex_hwnd), false, false, scrolled, Action::None)
+                (false, Some(w.hex_hwnd), false, false, scrolled, false, Action::None)
             }
             Some(HitTarget::Nav(i)) => {
                 w.focus = Some(FocusId::Nav(i));
-                (false, None, true, false, false, Action::ClearSearchAndSelect(i))
+                (false, None, true, false, false, false, Action::ClearSearchAndSelect(i))
             }
             Some(HitTarget::Close) => {
                 w.focus = Some(FocusId::Close);
-                (false, None, false, false, false, Action::CloseWindow)
+                w.hover = Some(HitTarget::Close);
+                w.drag = Some(DragTarget::Press(HitTarget::Close));
+                (true, None, false, false, false, true, Action::None)
             }
             Some(HitTarget::StyleSeg(i)) => {
                 w.focus = Some(FocusId::Row(RowId::Style));
@@ -2868,28 +3146,30 @@ fn handle_lbutton_down(hwnd: HWND, x: f32, y: f32) {
                 } else {
                     Action::None
                 };
-                (false, None, true, false, false, act)
+                (false, None, true, false, false, false, act)
             }
             Some(HitTarget::ThemeBtn) => {
                 w.focus = Some(FocusId::Row(RowId::Theme));
                 let act = find_row_ctrl_rect(&w.layout, RowId::Theme)
                     .map(Action::OpenThemeMenu)
                     .unwrap_or(Action::None);
-                (false, None, true, false, false, act)
+                (false, None, true, false, false, false, act)
             }
             Some(HitTarget::FontBtn) => {
                 w.focus = Some(FocusId::Row(RowId::Font));
-                (false, None, true, false, false, Action::PickFont)
+                (false, None, true, false, false, false, Action::PickFont)
             }
             Some(HitTarget::OpacitySlider) => {
                 w.focus = Some(FocusId::Row(RowId::Opacity));
                 w.drag = Some(DragTarget::OpacitySlider);
                 let act = update_drag(w, x, y, &settings);
-                (true, None, true, false, false, act)
+                (true, None, true, false, false, false, act)
             }
             Some(HitTarget::ResetBtn) => {
                 w.focus = Some(FocusId::Row(RowId::ResetLook));
-                (false, None, true, false, false, Action::ResetLook)
+                w.hover = Some(HitTarget::ResetBtn);
+                w.drag = Some(DragTarget::Press(HitTarget::ResetBtn));
+                (true, None, true, false, false, true, Action::None)
             }
             Some(HitTarget::ColorSeg(i)) => {
                 w.focus = Some(FocusId::Row(RowId::ColorTarget));
@@ -2898,37 +3178,41 @@ fn handle_lbutton_down(hwnd: HWND, x: f32, y: f32) {
                     w.edit_key_idx = i;
                     w.last_hex = None;
                 }
-                (false, None, true, changed, false, Action::None)
+                (false, None, true, changed, false, false, Action::None)
             }
             Some(HitTarget::Wheel) => {
                 w.drag = Some(DragTarget::Wheel);
                 let act = update_drag(w, x, y, &settings);
-                (true, None, true, false, false, act)
+                (true, None, true, false, false, false, act)
             }
             Some(HitTarget::Bright) => {
                 w.drag = Some(DragTarget::Bright);
                 let act = update_drag(w, x, y, &settings);
-                (true, None, true, false, false, act)
+                (true, None, true, false, false, false, act)
             }
             Some(HitTarget::SaveFavBtn) => {
                 w.focus = Some(FocusId::Row(RowId::Favorites));
-                (false, None, true, false, false, Action::SaveFav)
+                w.hover = Some(HitTarget::SaveFavBtn);
+                w.drag = Some(DragTarget::Press(HitTarget::SaveFavBtn));
+                (true, None, true, false, false, true, Action::None)
             }
             Some(HitTarget::FavCell(i)) => {
                 let act = w.layout.fav_cells.get(i).map_or(Action::None, |(_, hex)| {
                     let key = COLOR_KEYS[w.edit_key_idx.min(2)].to_string();
                     Action::ChangeColor(key, hex.clone())
                 });
-                (false, None, true, false, false, act)
+                (false, None, true, false, false, false, act)
             }
             Some(HitTarget::Toggle(id)) => {
                 w.focus = Some(FocusId::Row(id));
                 let act = activate_row_key(w, id, &settings, &consent);
-                (false, None, true, false, false, act)
+                (false, None, true, false, false, false, act)
             }
             Some(HitTarget::RevokeBtn) => {
                 w.focus = Some(FocusId::Row(RowId::Revoke));
-                (false, None, true, false, false, Action::Revoke)
+                w.hover = Some(HitTarget::RevokeBtn);
+                w.drag = Some(DragTarget::Press(HitTarget::RevokeBtn));
+                (true, None, true, false, false, true, Action::None)
             }
             Some(HitTarget::ScrollThumb) => {
                 let offset = w
@@ -2939,7 +3223,7 @@ fn handle_lbutton_down(hwnd: HWND, x: f32, y: f32) {
                 w.drag = Some(DragTarget::Scroll {
                     grab_offset: offset,
                 });
-                (true, None, true, false, false, Action::None)
+                (true, None, true, false, false, false, Action::None)
             }
             Some(HitTarget::ScrollTrack) => {
                 if let (Some(track), Some(thumb)) = (w.layout.scroll_track, w.layout.scroll_thumb) {
@@ -2955,12 +3239,12 @@ fn handle_lbutton_down(hwnd: HWND, x: f32, y: f32) {
                     w.drag = Some(DragTarget::Scroll {
                         grab_offset: offset,
                     });
-                    (true, None, true, false, true, Action::None)
+                    (true, None, true, false, true, false, Action::None)
                 } else {
-                    (false, None, true, false, false, Action::None)
+                    (false, None, true, false, false, false, Action::None)
                 }
             }
-            None => (false, None, true, false, false, Action::None),
+            None => (false, None, true, false, false, false, Action::None),
         }
     });
 
@@ -2981,6 +3265,8 @@ fn handle_lbutton_down(hwnd: HWND, x: f32, y: f32) {
     if scrolled {
         position_child_edits();
         invalidate(hwnd);
+    } else if need_inv {
+        invalidate(hwnd);
     }
     if need_sync {
         sync();
@@ -2998,6 +3284,16 @@ fn handle_mouse_move(hwnd: HWND, x: f32, y: f32) {
         let need_track = !w.tracking_mouse;
         if need_track {
             w.tracking_mouse = true;
+        }
+        if let Some(DragTarget::Press(target)) = w.drag {
+            let next_hover = if w.hit_test(x, y) == Some(target) {
+                Some(target)
+            } else {
+                None
+            };
+            let changed = next_hover != w.hover;
+            w.hover = next_hover;
+            return (need_track, false, changed, Action::None);
         }
         if w.drag.is_some() {
             let is_scroll = matches!(w.drag, Some(DragTarget::Scroll { .. }));
@@ -3134,27 +3430,54 @@ unsafe extern "system" fn wnd_proc(
         WM_PAINT => {
             let mut ps: PAINTSTRUCT = zeroed();
             let hdc = BeginPaint(hwnd, &mut ps);
+            let mut timer_op: Option<bool> = None;
             if !hdc.is_null() {
                 let settings = app::settings();
                 let consent = app::consent();
-                UI.with(|cell| {
-                    if let Some(w) = cell.borrow_mut().as_mut() {
-                        w.paint_backbuf(&settings, &consent);
-                        BitBlt(
-                            hdc,
-                            0,
-                            0,
-                            w.backbuf.width(),
-                            w.backbuf.height(),
-                            w.backbuf.dc(),
-                            0,
-                            0,
-                            SRCCOPY,
-                        );
+                timer_op = UI.with(|cell| {
+                    let mut borrow = cell.borrow_mut();
+                    let w = borrow.as_mut()?;
+                    let moving = w.paint_backbuf(&settings, &consent);
+                    BitBlt(
+                        hdc,
+                        0,
+                        0,
+                        w.backbuf.width(),
+                        w.backbuf.height(),
+                        w.backbuf.dc(),
+                        0,
+                        0,
+                        SRCCOPY,
+                    );
+                    if moving && !w.anim_timer {
+                        w.anim_timer = true;
+                        Some(true)
+                    } else if !moving && w.anim_timer {
+                        w.anim_timer = false;
+                        Some(false)
+                    } else {
+                        None
                     }
                 });
             }
             EndPaint(hwnd, &ps);
+            match timer_op {
+                Some(true) => {
+                    if SetTimer(hwnd, TIMER_ANIM, FRAME_MS, None) == 0 {
+                        with_win(|w| w.anim_timer = false);
+                    }
+                }
+                Some(false) => {
+                    KillTimer(hwnd, TIMER_ANIM);
+                }
+                None => {}
+            }
+            0
+        }
+        WM_TIMER => {
+            if wparam == TIMER_ANIM {
+                invalidate(hwnd);
+            }
             0
         }
         WM_CTLCOLOREDIT => {
@@ -3243,22 +3566,53 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_LBUTTONUP => {
-            let was_drag = UI.with(|cell| {
-                cell.borrow_mut()
-                    .as_mut()
-                    .is_some_and(|w| w.drag.take().is_some())
+            let (x, y) = unpack_xy(lparam);
+            let (was_drag, was_press, act) = UI.with(|cell| {
+                let mut borrow = cell.borrow_mut();
+                let Some(w) = borrow.as_mut() else {
+                    return (false, false, Action::None);
+                };
+                w.tracking_mouse = false;
+                let drag = w.drag.take();
+                if let Some(DragTarget::Press(target)) = drag {
+                    let hit = w.hit_test(x, y);
+                    w.hover = hit;
+                    let act = if hit == Some(target) {
+                        match target {
+                            HitTarget::Close => Action::CloseWindow,
+                            HitTarget::ResetBtn => Action::ResetLook,
+                            HitTarget::SaveFavBtn => Action::SaveFav,
+                            HitTarget::RevokeBtn => Action::Revoke,
+                            _ => Action::None,
+                        }
+                    } else {
+                        Action::None
+                    };
+                    (true, true, act)
+                } else {
+                    (drag.is_some(), false, Action::None)
+                }
             });
             if was_drag {
                 ReleaseCapture();
             }
+            if was_press {
+                invalidate(hwnd);
+            }
+            run_action(hwnd, act);
             0
         }
         WM_CAPTURECHANGED => {
-            UI.with(|cell| {
-                if let Some(w) = cell.borrow_mut().as_mut() {
+            let was_press = UI.with(|cell| {
+                cell.borrow_mut().as_mut().is_some_and(|w| {
+                    let press = matches!(w.drag, Some(DragTarget::Press(_)));
                     w.drag = None;
-                }
+                    press
+                })
             });
+            if was_press {
+                invalidate(hwnd);
+            }
             0
         }
         WM_RBUTTONUP => {
@@ -3334,6 +3688,7 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_NCDESTROY => {
+            KillTimer(hwnd, TIMER_ANIM);
             // Libera todo el estado y los handles GDI/GDI+ asociados a la ventana.
             UI.with(|cell| {
                 *cell.borrow_mut() = None;
@@ -3625,6 +3980,166 @@ mod tests {
             assert_eq!(bmp.height(), 640);
             bmp.save_png(&out_dir.join(format!("{}_{}.png", i, name)))
                 .expect("guardar PNG");
+        }
+    }
+
+    // Herramienta manual: guarda fotogramas PNG en AQB_FRAMES para revisarlos a ojo.
+    #[test]
+    #[ignore]
+    fn animation_frames() {
+        let Some(dir) = std::env::var_os("AQB_FRAMES").filter(|v| !v.is_empty()) else {
+            return;
+        };
+        let out_dir = PathBuf::from(dir);
+        let _token = gfx::Token::start().expect("GDI+ debe iniciar");
+        let k = 1.0f32;
+        let w = (BASE_W * k).round() as i32;
+        let h = (BASE_H * k).round() as i32;
+        let consent = Consent::default();
+        let wheel_bmp = build_wheel_bitmap(px(220.0, k) as i32);
+        let offsets = [0u64, 45, 90, 135, 200];
+        let mut total_ms = 0.0f64;
+        let mut frames = 0usize;
+
+        // Página 0: estilo, hover y pestaña lateral en movimiento.
+        let mut settings = Settings::default();
+        let fonts = Fonts::new(k, &settings.font);
+        let hsv = gfx::to_hsv(color_or(&settings, COLOR_KEYS[1]));
+        let mut bmp = Bitmap::new(w, h);
+        let layout0 = {
+            let canvas = bmp.canvas();
+            compute_layout(&canvas, &fonts, k, w as f32, h as f32, 0, "", &settings, 0.0)
+        };
+        let base0 = Instant::now();
+        let mut an0 = Anims::new();
+        {
+            // Fotograma inicial asentado antes del cambio.
+            let mut canvas = bmp.canvas();
+            let init_args = PaintArgs {
+                layout: &layout0,
+                fonts: &fonts,
+                scale: k,
+                page: 1,
+                query: "",
+                settings: &settings,
+                consent: &consent,
+                startup: false,
+                edit_key_idx: 1,
+                hsv,
+                wheel_bmp: &wheel_bmp,
+                hover: None,
+                pressed: None,
+                focus: None,
+                show_focus_ring: false,
+                draw_edit_text: true,
+            };
+            an0.begin(base0, true);
+            paint_all(&mut canvas, &init_args, &mut an0);
+            an0.end();
+        }
+        settings.style = "clasico".to_string();
+        for ms in offsets {
+            let t = base0 + std::time::Duration::from_millis(ms);
+            {
+                let mut canvas = bmp.canvas();
+                let args = PaintArgs {
+                    layout: &layout0,
+                    fonts: &fonts,
+                    scale: k,
+                    page: 0,
+                    query: "",
+                    settings: &settings,
+                    consent: &consent,
+                    startup: false,
+                    edit_key_idx: 1,
+                    hsv,
+                    wheel_bmp: &wheel_bmp,
+                    hover: Some(HitTarget::ThemeBtn),
+                    pressed: None,
+                    focus: None,
+                    show_focus_ring: false,
+                    draw_edit_text: true,
+                };
+                an0.begin(t, true);
+                let t0 = Instant::now();
+                paint_all(&mut canvas, &args, &mut an0);
+                total_ms += t0.elapsed().as_secs_f64() * 1000.0;
+                frames += 1;
+                an0.end();
+            }
+            bmp.save_png(&out_dir.join(format!("p0_{:03}ms.png", ms)))
+                .expect("guardar PNG");
+        }
+
+        // Página 2: interruptor cambiando de estado.
+        let mut settings2 = Settings::default();
+        settings2.taskbar = false;
+        let layout2 = {
+            let canvas = bmp.canvas();
+            compute_layout(&canvas, &fonts, k, w as f32, h as f32, 2, "", &settings2, 0.0)
+        };
+        let base2 = Instant::now();
+        let mut an2 = Anims::new();
+        {
+            let mut canvas = bmp.canvas();
+            let init_args = PaintArgs {
+                layout: &layout2,
+                fonts: &fonts,
+                scale: k,
+                page: 2,
+                query: "",
+                settings: &settings2,
+                consent: &consent,
+                startup: false,
+                edit_key_idx: 1,
+                hsv,
+                wheel_bmp: &wheel_bmp,
+                hover: None,
+                pressed: None,
+                focus: None,
+                show_focus_ring: false,
+                draw_edit_text: true,
+            };
+            an2.begin(base2, true);
+            paint_all(&mut canvas, &init_args, &mut an2);
+            an2.end();
+        }
+        settings2.taskbar = true;
+        for ms in offsets {
+            let t = base2 + std::time::Duration::from_millis(ms);
+            {
+                let mut canvas = bmp.canvas();
+                let args = PaintArgs {
+                    layout: &layout2,
+                    fonts: &fonts,
+                    scale: k,
+                    page: 2,
+                    query: "",
+                    settings: &settings2,
+                    consent: &consent,
+                    startup: false,
+                    edit_key_idx: 1,
+                    hsv,
+                    wheel_bmp: &wheel_bmp,
+                    hover: Some(HitTarget::Toggle(RowId::Taskbar)),
+                    pressed: None,
+                    focus: None,
+                    show_focus_ring: false,
+                    draw_edit_text: true,
+                };
+                an2.begin(t, true);
+                let t0 = Instant::now();
+                paint_all(&mut canvas, &args, &mut an2);
+                total_ms += t0.elapsed().as_secs_f64() * 1000.0;
+                frames += 1;
+                an2.end();
+            }
+            bmp.save_png(&out_dir.join(format!("p2_{:03}ms.png", ms)))
+                .expect("guardar PNG");
+        }
+
+        if frames > 0 {
+            println!("paint_all promedio: {:.2} ms", total_ms / frames as f64);
         }
     }
 }

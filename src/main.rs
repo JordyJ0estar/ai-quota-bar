@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 // Punto de entrada de AI Quota Bar: instancia única, permisos, hilo de datos, bucle de mensajes y --bench.
+mod anim;
 #[allow(dead_code)]
 mod app;
 #[allow(dead_code)]

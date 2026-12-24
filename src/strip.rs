@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::ffi::OsStr;
 use std::ptr;
 use std::sync::OnceLock;
+use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
@@ -27,14 +28,15 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW, FindWindowW, GetClassNameW,
-    GetCursorPos, GetForegroundWindow, GetWindowRect, IsWindowVisible, LoadCursorW,
-    RegisterClassExW, RegisterWindowMessageW, SetWindowPos, ShowWindow, UpdateLayeredWindow,
-    HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP, WM_SETTINGCHANGE, WNDCLASSEXW,
+    GetCursorPos, GetForegroundWindow, GetWindowRect, IsWindowVisible, KillTimer, LoadCursorW,
+    RegisterClassExW, RegisterWindowMessageW, SetTimer, SetWindowPos, ShowWindow,
+    UpdateLayeredWindow, HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW,
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
+use crate::anim::{self, Anims, FAST_MS, FRAME_MS};
 use crate::app;
 use crate::gfx::{self, Align, Bitmap, Canvas, Color, Font, Logo, Rect, Weight};
 use crate::model::{Level, Strip, View};
@@ -42,6 +44,7 @@ use crate::util::wide_str;
 
 const STRIP_CLASS: &str = "AIQuotaBarStrip";
 const FAIL_TICKS_BEFORE_TRAY: u32 = 12; // 3 s sin ubicarse: vuelve el ícono de la bandeja
+const TIMER_ANIM: usize = 1;
 
 struct StripState {
     host: HWND,
@@ -61,6 +64,8 @@ struct StripState {
     bar_rect: RECT,
     measured: Option<(i32, i32)>,
     view: Option<View>,
+    anims: Anims<()>,
+    anim_timer: bool,
 }
 
 impl StripState {
@@ -93,6 +98,8 @@ impl StripState {
             },
             measured: None,
             view: None,
+            anims: Anims::new(),
+            anim_timer: false,
         }
     }
 }
@@ -140,6 +147,8 @@ pub fn disable() {
         st.taskbar = ptr::null_mut();
         st.shown = false;
         st.hovered = false;
+        st.anim_timer = false;
+        st.anims = Anims::new();
         let changed = !st.available;
         st.available = true;
         (h, changed)
@@ -346,18 +355,26 @@ pub fn tick() {
 }
 
 fn hide() {
-    let hwnd = STRIP.with(|s| {
+    let info = STRIP.with(|s| {
         let mut st = s.borrow_mut();
         if !st.shown {
-            return ptr::null_mut();
+            return None;
         }
         st.shown = false;
         st.hovered = false;
-        st.hwnd
+        let stop_anim = st.anim_timer;
+        st.anim_timer = false;
+        st.anims = Anims::new(); // sin restos de resalte al reaparecer
+        Some((st.hwnd, stop_anim))
     });
-    if !hwnd.is_null() {
-        unsafe {
-            ShowWindow(hwnd, SW_HIDE);
+    if let Some((hwnd, stop_anim)) = info {
+        if !hwnd.is_null() {
+            unsafe {
+                if stop_anim {
+                    KillTimer(hwnd, TIMER_ANIM);
+                }
+                ShowWindow(hwnd, SW_HIDE);
+            }
         }
     }
 }
@@ -397,6 +414,8 @@ fn recreate(bar: HWND) {
         st.hwnd = ptr::null_mut();
         st.shown = false;
         st.hovered = false;
+        st.anim_timer = false;
+        st.anims = Anims::new();
         h
     });
     if !old.is_null() {
@@ -436,6 +455,7 @@ fn recreate(bar: HWND) {
 }
 
 fn render_at(at_x: i32, at_y: i32) {
+    let anim_enabled = anim::system_enabled();
     let snap = STRIP.with(|s| {
         let mut st = s.borrow_mut();
         if st.hwnd.is_null() {
@@ -443,19 +463,33 @@ fn render_at(at_x: i32, at_y: i32) {
         }
         let vertical = rect_h(&st.bar_rect) > rect_w(&st.bar_rect);
         let (w, h) = measure_cached(&mut st, vertical);
+        let hover_target = if st.hovered { 1.0 } else { 0.0 };
+        st.anims.begin(Instant::now(), anim_enabled);
+        let hover = st.anims.value((), hover_target, FAST_MS);
+        let moving = st.anims.end();
+        let timer_op = if moving && !st.anim_timer {
+            st.anim_timer = true;
+            Some(true)
+        } else if !moving && st.anim_timer {
+            st.anim_timer = false;
+            Some(false)
+        } else {
+            None
+        };
         Some((
             st.hwnd,
             w,
             h,
             vertical,
             st.dark,
-            st.hovered,
+            hover,
             st.scale,
             st.bar_rect,
             st.view.clone(),
+            timer_op,
         ))
     });
-    let Some((hwnd, w, h, vertical, dark, hovered, scale, bar_rect, view)) = snap else {
+    let Some((hwnd, w, h, vertical, dark, hover, scale, bar_rect, view, timer_op)) = snap else {
         return;
     };
 
@@ -475,7 +509,7 @@ fn render_at(at_x: i32, at_y: i32) {
         bar_h,
         vertical,
         dark,
-        hovered,
+        hover,
         Color::argb(1, 0, 0, 0),
         scale,
     );
@@ -517,6 +551,18 @@ fn render_at(at_x: i32, at_y: i32) {
         };
         st.dirty = false;
     });
+
+    match timer_op {
+        Some(true) => unsafe {
+            if SetTimer(hwnd, TIMER_ANIM, FRAME_MS, None) == 0 {
+                STRIP.with(|s| s.borrow_mut().anim_timer = false);
+            }
+        },
+        Some(false) => unsafe {
+            KillTimer(hwnd, TIMER_ANIM);
+        },
+        None => {}
+    }
 }
 
 /// Renderiza la tira horizontal fuera de pantalla sobre un fondo sólido (usado por --bench).
@@ -525,9 +571,9 @@ pub fn render_offscreen(view: &View, dark: bool, bg: Color, scale: f32) -> Bitma
     let (w, h) = {
         let mut scratch = Bitmap::new(1, 1);
         let c = scratch.canvas();
-        layout_and_draw(None, &c, Some(view), bar_h, false, dark, false, scale)
+        layout_and_draw(None, &c, Some(view), bar_h, false, dark, 0.0, scale)
     };
-    render_strip_bitmap(Some(view), w, h, bar_h, false, dark, false, bg, scale)
+    render_strip_bitmap(Some(view), w, h, bar_h, false, dark, 0.0, bg, scale)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -538,7 +584,7 @@ fn render_strip_bitmap(
     bar_h: f32,
     vertical: bool,
     dark: bool,
-    hovered: bool,
+    hover: f32,
     bg: Color,
     scale: f32,
 ) -> Bitmap {
@@ -554,7 +600,7 @@ fn render_strip_bitmap(
         bar_h,
         vertical,
         dark,
-        hovered,
+        hover,
         scale,
     );
     drop(c);
@@ -583,7 +629,7 @@ fn measure_cached(st: &mut StripState, vertical: bool) -> (i32, i32) {
         bar_h,
         vertical,
         st.dark,
-        st.hovered,
+        0.0,
         st.scale,
     );
     st.measured = Some(sz);
@@ -642,7 +688,7 @@ fn layout_and_draw(
     bar_h: f32,
     vertical: bool,
     dark: bool,
-    hovered: bool,
+    hover: f32,
     scale: f32,
 ) -> (i32, i32) {
     let fam = strip_font_family();
@@ -666,6 +712,8 @@ fn layout_and_draw(
     } else {
         Color::argb(0x14, 0, 0, 0)
     };
+    let hover_a = (hover_bg.a() as f32 * hover.clamp(0.0, 1.0)).round() as u8;
+    let hover_fill = hover_bg.with_alpha(hover_a);
 
     let rows: &[Strip] = match view {
         Some(v) if !v.strip.is_empty() => &v.strip[..v.strip.len().min(2)],
@@ -706,12 +754,12 @@ fn layout_and_draw(
             + pad;
 
         if let Some(c) = target.as_deref_mut() {
-            if hovered {
+            if hover > 0.0 && hover_a > 0 {
                 let inset = (4.0 * scale).round();
                 c.fill_round(
                     Rect::new(0.0, inset, w, (h - 2.0 * inset).max(1.0)),
                     (4.0 * scale).round(),
-                    hover_bg,
+                    hover_fill,
                     None,
                 );
             }
@@ -747,12 +795,12 @@ fn layout_and_draw(
         let w = (pad + logo_sz + sp + dots_w + pad).ceil();
         let h = bar_h.max(row_h + (8.0 * scale).round()).ceil();
         if let Some(c) = target.as_deref_mut() {
-            if hovered {
+            if hover > 0.0 && hover_a > 0 {
                 let inset = (4.0 * scale).round();
                 c.fill_round(
                     Rect::new(0.0, inset, w, (h - 2.0 * inset).max(1.0)),
                     (4.0 * scale).round(),
-                    hover_bg,
+                    hover_fill,
                     None,
                 );
             }
@@ -820,12 +868,12 @@ fn layout_and_draw(
     let h = bar_h.max(rows.len() as f32 * row_h + (4.0 * scale).round()).ceil();
 
     if let Some(c) = target.as_deref_mut() {
-        if hovered {
+        if hover > 0.0 && hover_a > 0 {
             let inset = (4.0 * scale).round();
             c.fill_round(
                 Rect::new(0.0, inset, w, (h - 2.0 * inset).max(1.0)),
                 (4.0 * scale).round(),
-                hover_bg,
+                hover_fill,
                 None,
             );
         }
@@ -947,6 +995,25 @@ unsafe extern "system" fn strip_wnd_proc(
             });
             if let Some((x, y)) = rerender {
                 render_at(x, y);
+            }
+            0
+        }
+        WM_TIMER => {
+            if wparam == TIMER_ANIM {
+                let pos = STRIP.with(|s| {
+                    let mut st = s.borrow_mut();
+                    if st.shown {
+                        Some((st.bounds.left, st.bounds.top))
+                    } else {
+                        st.anim_timer = false;
+                        None
+                    }
+                });
+                if let Some((x, y)) = pos {
+                    render_at(x, y);
+                } else {
+                    KillTimer(hwnd, TIMER_ANIM);
+                }
             }
             0
         }
@@ -1174,7 +1241,7 @@ mod tests {
         let mc = scratch.canvas();
 
         // Antes de los primeros datos: "Claude …"
-        let (w0, h0) = layout_and_draw(None, &mc, None, 48.0, false, true, false, 1.0);
+        let (w0, h0) = layout_and_draw(None, &mc, None, 48.0, false, true, 0.0, 1.0);
         assert!(w0 > 40 && h0 == 48);
 
         // Un proveedor y dos proveedores en horizontal + vertical
@@ -1209,11 +1276,11 @@ mod tests {
         let bmp = render_offscreen(&view, true, Color::from_hex("#202020").unwrap(), 1.0);
         assert!(bmp.width() > 100 && bmp.height() == 48);
 
-        let (wv, hv) = layout_and_draw(None, &mc, Some(&view), 64.0, true, false, false, 1.0);
+        let (wv, hv) = layout_and_draw(None, &mc, Some(&view), 64.0, true, false, 0.0, 1.0);
         assert!(wv >= 24 && wv <= 60 && hv > 64);
 
         // Celda sin porcentaje: la tira la dibuja igual (sin medidor) y no se sale del ancho medido.
-        let (wh, _) = layout_and_draw(None, &mc, Some(&view), 48.0, false, true, false, 1.0);
+        let (wh, _) = layout_and_draw(None, &mc, Some(&view), 48.0, false, true, 0.0, 1.0);
         assert!(wh > 100);
     }
 }
