@@ -22,25 +22,26 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-    DestroyWindow, GetClientRect, GetCursorPos, GetWindowRect, IsWindowVisible, KillTimer,
-    LoadCursorW, MessageBoxW, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW,
-    RegisterWindowMessageW, SendMessageW, SetCursor, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetTimer, SetWindowPos, ShowWindow, SystemParametersInfoW,
-    TrackPopupMenu, HICON, HMENU, HTCAPTION, HTCLIENT, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW,
-    IDC_HAND, IDYES, LWA_ALPHA, MB_ICONQUESTION, MB_YESNO, MF_CHECKED, MF_SEPARATOR, MF_STRING,
-    PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PM_REMOVE, SPI_GETWORKAREA, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE,
-    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CLOSE,
-    WM_CONTEXTMENU, WM_DESTROY, WM_DPICHANGED, WM_ENDSESSION, WM_ERASEBKGND, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCLBUTTONDOWN, WM_NULL, WM_PAINT, WM_POWERBROADCAST,
-    WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WTS_SESSION_UNLOCK,
+    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, GetClientRect, GetCursorPos,
+    GetWindowRect, IsWindowVisible, KillTimer, LoadCursorW, MessageBoxW, PeekMessageW,
+    PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SendMessageW,
+    SetCursor, SetForegroundWindow, SetLayeredWindowAttributes, SetTimer, SetWindowPos, ShowWindow,
+    SystemParametersInfoW, HICON, HTCAPTION, HTCLIENT, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW,
+    IDC_HAND, IDYES, LWA_ALPHA, MB_ICONQUESTION, MB_YESNO, PBT_APMRESUMEAUTOMATIC,
+    PBT_APMRESUMESUSPEND, PM_REMOVE, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, TPM_BOTTOMALIGN,
+    TPM_HORIZONTAL, TPM_LEFTALIGN, TPM_RIGHTALIGN, TPM_TOPALIGN, TPM_VERTICAL, WA_INACTIVE,
+    WM_ACTIVATE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM,
+    WM_ENDSESSION, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MEASUREITEM, WM_MENUCHAR,
+    WM_MOUSEMOVE, WM_NCLBUTTONDOWN, WM_PAINT, WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETCURSOR,
+    WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP, WTS_SESSION_UNLOCK,
 };
 
 use crate::app;
 use crate::config::Settings;
 use crate::gfx::{self, Align, Bitmap, Canvas, Color, Font, Logo, Rect, Weight};
+use crate::menu::{self, PopupAnchor};
 use crate::model::{Level, Row, View};
 use crate::plan::NeedsSession;
 use crate::settings_ui;
@@ -550,7 +551,7 @@ pub fn on_strip_clicked() {
 
 pub fn on_strip_right_clicked() {
     hide_card();
-    open_context_menu_at_cursor();
+    open_context_menu(true);
 }
 
 pub fn on_strip_hover_started() {
@@ -1881,79 +1882,50 @@ fn toggle_hidden() {
     app::change(|x| x.hidden = true);
 }
 
-struct MenuGuard(HMENU);
-impl Drop for MenuGuard {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe {
-                DestroyMenu(self.0);
-            }
-        }
-    }
-}
-
-fn append_menu_item(menu: HMENU, id: u32, label: &str, checked: bool) {
-    let flags = MF_STRING | if checked { MF_CHECKED } else { 0 };
-    let w = wide_str(OsStr::new(label));
-    unsafe {
-        AppendMenuW(menu, flags, id as usize, w.as_ptr());
-    }
-}
-
-/// Menú contextual compartido (widget, tira y bandeja) con la entrada de sesión de Claude primero.
-fn show_context_menu_with_session(
-    owner: HWND,
-    s: &Settings,
-    session: NeedsSession,
-    x: i32,
-    y: i32,
-) -> Option<u32> {
-    let menu = MenuGuard(unsafe { CreatePopupMenu() });
-    if menu.0.is_null() {
-        return None;
-    }
-    append_menu_item(menu.0, 1000, session.menu_label(), false);
-    unsafe {
-        AppendMenuW(menu.0, MF_SEPARATOR, 0, ptr::null());
-    }
-    append_menu_item(menu.0, 1001, "Ajustes…", false);
-    append_menu_item(menu.0, 1002, "Actualizar", false);
-    if !s.taskbar {
-        append_menu_item(menu.0, 1003, "Fijar encima de otras ventanas", s.pinned);
-        let hide_label = if s.hidden {
-            "Mostrar widget"
+/// Calcula el ancla del menú contextual: pegado a la tira sin taparla, o en el cursor.
+fn menu_anchor(hwnd: HWND, pt: POINT, from_strip: bool) -> PopupAnchor {
+    if from_strip && strip::is_shown() {
+        let sr = strip::bounds();
+        let bar = strip::taskbar_rect();
+        let hmon = unsafe { MonitorFromRect(&sr, MONITOR_DEFAULTTONEAREST) };
+        let mut mi: MONITORINFO = unsafe { std::mem::zeroed() };
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        let b = if !hmon.is_null() && unsafe { GetMonitorInfoW(hmon, &mut mi) } != 0 {
+            mi.rcMonitor
         } else {
-            "Ocultar en la bandeja"
+            primary_work_area()
         };
-        append_menu_item(menu.0, 1004, hide_label, false);
-    }
-    append_menu_item(menu.0, 1005, "Mostrar en la barra de tareas", s.taskbar);
-    unsafe {
-        AppendMenuW(menu.0, MF_SEPARATOR, 0, ptr::null());
-    }
-    append_menu_item(menu.0, 1006, "Cerrar", false);
-
-    unsafe {
-        SetForegroundWindow(owner);
-    }
-    let cmd = unsafe {
-        TrackPopupMenu(
-            menu.0,
-            TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
+        let (_, scale) = menu::dpi_at(pt, hwnd);
+        let gap = (4.0 * scale).round() as i32;
+        let bar_w = bar.right - bar.left;
+        let bar_h = bar.bottom - bar.top;
+        let (x, y, flags) = if bar_w <= 0 || bar_h <= 0 || bar_w >= bar_h {
+            if bar.top > b.top + (b.bottom - b.top) / 2 {
+                (pt.x, sr.top - gap, TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_VERTICAL)
+            } else {
+                (pt.x, sr.bottom + gap, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_VERTICAL)
+            }
+        } else if bar.left < b.left + (b.right - b.left) / 2 {
+            (sr.right + gap, pt.y, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_HORIZONTAL)
+        } else {
+            (sr.left - gap, pt.y, TPM_RIGHTALIGN | TPM_TOPALIGN | TPM_HORIZONTAL)
+        };
+        return PopupAnchor {
             x,
             y,
-            0,
-            owner,
-            ptr::null(),
-        )
-    } as u32;
-    unsafe {
-        PostMessageW(owner, WM_NULL, 0, 0);
+            flags,
+            exclude: Some(sr),
+        };
     }
-    (cmd != 0).then_some(cmd)
+    PopupAnchor {
+        x: pt.x,
+        y: pt.y,
+        flags: TPM_LEFTALIGN | TPM_TOPALIGN,
+        exclude: None,
+    }
 }
 
-fn open_context_menu_at_cursor() {
+fn open_context_menu(from_strip: bool) {
     let h = hwnd();
     if h.is_null() {
         return;
@@ -1973,25 +1945,10 @@ fn open_context_menu_at_cursor() {
                 .and_then(|p| p.action)
         })
     });
-    let action = if let Some(need) = session {
-        match show_context_menu_with_session(h, &s, need, pt.x, pt.y) {
-            Some(1000) => {
-                crate::request_reactivate();
-                return;
-            }
-            Some(1001) => Some(MenuAction::Settings),
-            Some(1002) => Some(MenuAction::Refresh),
-            Some(1003) => Some(MenuAction::TogglePin),
-            Some(1004) => Some(MenuAction::ToggleHide),
-            Some(1005) => Some(MenuAction::ToggleTaskbar),
-            Some(1006) => Some(MenuAction::Close),
-            _ => None,
-        }
-    } else {
-        tray::show_context_menu(h, &s, pt.x, pt.y)
-    };
-    if let Some(action) = action {
+    let anchor = menu_anchor(h, pt, from_strip);
+    if let Some(action) = tray::show_context_menu(h, &s, session, anchor) {
         match action {
+            MenuAction::ReactivateSession => crate::request_reactivate(),
             MenuAction::Settings => settings_ui::open(h),
             MenuAction::Refresh => crate::request_refresh(true),
             MenuAction::TogglePin => app::change(|x| x.pinned = !x.pinned),
@@ -2122,7 +2079,7 @@ unsafe extern "system" fn widget_wnd_proc(
             if ev == WM_LBUTTONUP {
                 show_front();
             } else if ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU {
-                open_context_menu_at_cursor();
+                open_context_menu(false);
             }
             0
         }
@@ -2179,9 +2136,25 @@ unsafe extern "system" fn widget_wnd_proc(
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_RBUTTONUP => {
-            open_context_menu_at_cursor();
+            open_context_menu(false);
             0
         }
+        WM_MEASUREITEM => {
+            if menu::on_measure_item(lparam) {
+                1
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
+        WM_DRAWITEM => {
+            if menu::on_draw_item(lparam) {
+                1
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
+        WM_MENUCHAR => menu::on_menu_char(wparam, lparam)
+            .unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam)),
         WM_MOUSEMOVE => {
             let x = (lparam as i16) as f32;
             let y = ((lparam >> 16) as i16) as f32;

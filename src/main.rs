@@ -11,6 +11,7 @@ mod config;
 mod gemini;
 #[allow(dead_code)]
 mod gfx;
+mod menu;
 #[allow(dead_code)]
 mod model;
 #[allow(dead_code)]
@@ -856,6 +857,20 @@ fn run_bench() {
         let bmp = settings_ui::render_page(p, scale);
         let _ = bmp.save_png(&bench_sibling(&ctx.file, &format!("-ajustes{}.png", p)));
     }
+
+    // Capturas del menú contextual fuera de pantalla (normal y con "Actualizar" resaltado)
+    let menu_settings = app::settings();
+    let menu_session = last_view
+        .providers
+        .iter()
+        .find(|p| p.name == "Claude")
+        .and_then(|p| p.action);
+    let menu_items = tray::context_menu_items(&menu_settings, menu_session);
+    let menu_pal = menu::MenuPalette::from_settings(&menu_settings);
+    let _ = menu::render_offscreen(&menu_items, &menu_pal, scale, None)
+        .save_png(&bench_sibling(&ctx.file, "-menu.png"));
+    let _ = menu::render_offscreen(&menu_items, &menu_pal, scale, Some(tray::IDM_REFRESH))
+        .save_png(&bench_sibling(&ctx.file, "-menu-hover.png"));
 
     // 3 s en reposo bombeando mensajes para medir memoria en estado estable
     let deadline = Instant::now() + Duration::from_secs(3);

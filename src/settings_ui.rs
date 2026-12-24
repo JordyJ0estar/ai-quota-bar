@@ -8,18 +8,14 @@ use std::ptr;
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, ClientToScreen, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW,
-    EndPaint, FillRect, GetDC, GetDeviceCaps, GetMonitorInfoW, InvalidateRect, MonitorFromWindow,
-    ReleaseDC, SetBkColor, SetBkMode, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
-    DEFAULT_CHARSET, DEFAULT_PITCH, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE,
-    FW_NORMAL, HBRUSH, HDC, HFONT, HGDIOBJ, LOGFONTW, LOGPIXELSY, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
+    BeginPaint, BitBlt, ClientToScreen, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint,
+    GetDC, GetDeviceCaps, GetMonitorInfoW, InvalidateRect, MonitorFromWindow, ReleaseDC,
+    SetBkColor, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
+    DEFAULT_PITCH, FF_DONTCARE, FW_NORMAL, HBRUSH, HDC, HFONT, HGDIOBJ, LOGFONTW, LOGPIXELSY,
+    MONITORINFO, MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SRCCOPY,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Controls::{
-    DRAWITEMSTRUCT, EM_LIMITTEXT, EM_SETCUEBANNER, MEASUREITEMSTRUCT, ODS_SELECTED, ODT_MENU,
-    WM_MOUSELEAVE,
-};
+use windows_sys::Win32::UI::Controls::{EM_LIMITTEXT, EM_SETCUEBANNER, WM_MOUSELEAVE};
 use windows_sys::Win32::UI::Controls::Dialogs::{
     ChooseFontW, CF_FORCEFONTEXIST, CF_INITTOLOGFONTSTRUCT, CF_NOSCRIPTSEL, CF_NOVERTFONTS,
     CF_SCREENFONTS, CF_TTONLY, CHOOSEFONTW,
@@ -31,19 +27,17 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CallWindowProcW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
-    DestroyWindow, GetClientRect, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
-    IsWindow, LoadCursorW, LoadImageW, MessageBoxW, MoveWindow, RegisterClassExW, SendMessageW,
-    SetCursor, SetForegroundWindow, SetMenuInfo, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
-    ShowWindow, MENUINFO, MF_OWNERDRAW, MIM_BACKGROUND, WM_DRAWITEM, WM_MEASUREITEM,
-    TrackPopupMenuEx, CS_HREDRAW, CS_VREDRAW, EN_CHANGE, EN_KILLFOCUS, EN_SETFOCUS,
-    ES_AUTOHSCROLL, ES_LEFT, ES_UPPERCASE, GCLP_HICON, GWLP_WNDPROC, HICON, HMENU, HTCLIENT,
-    IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDYES, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED,
-    MB_ICONQUESTION, MB_ICONWARNING, MB_YESNO, SWP_NOACTIVATE,
-    SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNA, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    TPM_TOPALIGN, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_GETICON, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR,
+    CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect,
+    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsWindow, LoadCursorW, LoadImageW,
+    MessageBoxW, MoveWindow, RegisterClassExW, SendMessageW, SetCursor, SetForegroundWindow,
+    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, CS_HREDRAW, CS_VREDRAW, EN_CHANGE,
+    EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, ES_LEFT, ES_UPPERCASE, GCLP_HICON, GWLP_WNDPROC,
+    HICON, HMENU, HTCLIENT, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDYES, IMAGE_ICON,
+    LR_DEFAULTSIZE, LR_SHARED, MB_ICONQUESTION, MB_ICONWARNING, MB_YESNO, SWP_NOACTIVATE,
+    SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNA, TPM_LEFTALIGN, TPM_TOPALIGN, TPM_VERTICAL,
+    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DPICHANGED, WM_DRAWITEM,
+    WM_ERASEBKGND, WM_GETICON, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MEASUREITEM,
+    WM_MENUCHAR, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR,
     WM_SETFONT, WM_SETICON, WNDCLASSEXW, WNDPROC, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
     WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
@@ -51,6 +45,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::app;
 use crate::config::{is_hex, Consent, Paths, Settings, Startup, THEMES};
 use crate::gfx::{self, Align, Bitmap, Canvas, Color, Font, Rect, Weight};
+use crate::menu::{self, MenuItem, MenuPalette, PopupAnchor};
 use crate::util::wide_str;
 
 // Paleta Sk de Ajustes.cs.
@@ -1798,18 +1793,6 @@ impl Drop for GdiFont {
     }
 }
 
-struct PopupMenu(HMENU);
-impl Drop for PopupMenu {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe {
-                DestroyMenu(self.0);
-            }
-            self.0 = ptr::null_mut();
-        }
-    }
-}
-
 // --- Estado de la ventana viva ---
 
 struct SettingsWin {
@@ -1981,8 +1964,6 @@ thread_local! {
     static UI: RefCell<Option<SettingsWin>> = const { RefCell::new(None) };
     static ORIG_EDIT_PROC: Cell<WNDPROC> = const { Cell::new(None) };
     static CLASS_REGISTERED: Cell<bool> = const { Cell::new(false) };
-    // Ancho y alto de las filas del menú de temas, leídos por WM_MEASUREITEM.
-    static THEME_MENU: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
 }
 
 /// Ejecuta `f` sobre la ventana abierta, si existe. No llamar con UI prestada ni dentro de Win32 que despache mensajes.
@@ -2438,80 +2419,54 @@ fn run_action(hwnd: HWND, action: Action) {
 }
 
 fn open_theme_menu(hwnd: HWND, btn_rect: Rect) {
-    let hmenu = unsafe { CreatePopupMenu() };
-    if hmenu.is_null() {
-        return;
-    }
-    let _guard = PopupMenu(hmenu);
     let cur_theme = app::settings().theme;
     let scale = UI.with(|c| c.borrow().as_ref().map(|w| w.scale).unwrap_or(1.0));
-    // Menú de propietario: fondo oscuro y ancho igual al botón, sin ordinales de uxtheme.
-    let back = GdiBrush::new(C_CTRL);
-    let info = MENUINFO {
-        cbSize: size_of::<MENUINFO>() as u32,
-        fMask: MIM_BACKGROUND,
-        dwStyle: 0,
-        cyMax: 0,
-        hbrBack: back.0,
-        dwContextHelpID: 0,
-        dwMenuData: 0,
-    };
-    // Las cadenas viven hasta que termina TrackPopupMenuEx; el dueño las pinta en WM_DRAWITEM.
-    let labels: Vec<Vec<u16>> = THEMES
+    let items: Vec<MenuItem> = THEMES
         .iter()
-        .map(|&(name, _)| {
-            let mark = if cur_theme.as_deref() == Some(name) { "✓ " } else { "   " };
-            wide_str(OsStr::new(&format!("{mark}{name}")))
+        .enumerate()
+        .map(|(i, &(name, _))| MenuItem::Action {
+            id: (i + 1) as u32,
+            label: name.to_string(),
+            icon: None,
+            checked: cur_theme.as_deref() == Some(name),
+            disabled: false,
         })
         .collect();
-    unsafe {
-        SetMenuInfo(hmenu, &info);
-        for (i, label) in labels.iter().enumerate() {
-            AppendMenuW(hmenu, MF_OWNERDRAW, i + 1, label.as_ptr());
-        }
-    }
-    THEME_MENU.with(|c| c.set((btn_rect.w.round() as i32, px(26.0, scale).round() as i32)));
-    let mut pt = POINT {
+    let palette = MenuPalette::new(C_CTRL, C_TEXT, C_ACCENT, C_MUTED);
+    let mut tl = POINT {
         x: btn_rect.x.round() as i32,
-        y: (btn_rect.bottom() + px(4.0, scale)).round() as i32,
+        y: btn_rect.y.round() as i32,
+    };
+    let mut br = POINT {
+        x: btn_rect.right().round() as i32,
+        y: btn_rect.bottom().round() as i32,
     };
     unsafe {
-        ClientToScreen(hwnd, &mut pt);
+        ClientToScreen(hwnd, &mut tl);
+        ClientToScreen(hwnd, &mut br);
     }
-    let cmd = unsafe {
-        TrackPopupMenuEx(
-            hmenu,
-            TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_RIGHTBUTTON,
-            pt.x,
-            pt.y,
-            hwnd,
-            ptr::null(),
-        )
+    let anchor = PopupAnchor {
+        x: tl.x,
+        y: br.y + px(4.0, scale).round() as i32,
+        flags: TPM_LEFTALIGN | TPM_TOPALIGN | TPM_VERTICAL,
+        exclude: Some(RECT {
+            left: tl.x,
+            top: tl.y,
+            right: br.x,
+            bottom: br.y,
+        }),
     };
-    if cmd > 0 {
-        let idx = (cmd - 1) as usize;
-        if let Some(&(name, _)) = THEMES.get(idx) {
+    if let Some(cmd) = menu::show_popup(
+        hwnd,
+        &items,
+        &palette,
+        anchor,
+        Some(btn_rect.w.round() as i32),
+    ) {
+        if let Some(&(name, _)) = THEMES.get((cmd - 1) as usize) {
             app::change(|s| s.set_theme(name));
         }
     }
-}
-
-/// Pinta una opción del menú de temas: fondo, marca y nombre, con el color de la app.
-unsafe fn draw_theme_item(d: &DRAWITEMSTRUCT) {
-    let bg = if d.itemState & ODS_SELECTED != 0 { C_ACCENT } else { C_CTRL };
-    let brush = GdiBrush::new(bg);
-    FillRect(d.hDC, &d.rcItem, brush.0);
-    SetBkMode(d.hDC, TRANSPARENT as i32);
-    SetTextColor(d.hDC, C_TEXT.to_colorref() as COLORREF);
-    let mut rc = d.rcItem;
-    rc.left += (rc.bottom - rc.top) / 3;
-    DrawTextW(
-        d.hDC,
-        d.itemData as *const u16,
-        -1,
-        &mut rc,
-        DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX,
-    );
 }
 
 fn pick_font(hwnd: HWND) {
@@ -3350,26 +3305,21 @@ unsafe extern "system" fn wnd_proc(
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_MEASUREITEM => {
-            let mi = &mut *(lparam as *mut MEASUREITEMSTRUCT);
-            if mi.CtlType != ODT_MENU {
-                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            if menu::on_measure_item(lparam) {
+                1
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
             }
-            let (w, h) = THEME_MENU.with(|c| c.get());
-            // Windows suma el ancho de la marca de verificación a los elementos dibujados por el dueño.
-            mi.itemWidth = (w as i32 - windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
-                    windows_sys::Win32::UI::WindowsAndMessaging::SM_CXMENUCHECK,
-                )).max(1) as u32;
-            mi.itemHeight = h as u32;
-            1
         }
         WM_DRAWITEM => {
-            let d = &*(lparam as *const DRAWITEMSTRUCT);
-            if d.CtlType != ODT_MENU {
-                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            if menu::on_draw_item(lparam) {
+                1
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
             }
-            draw_theme_item(d);
-            1
         }
+        WM_MENUCHAR => menu::on_menu_char(wparam, lparam)
+            .unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam)),
         WM_KEYDOWN => {
             handle_keydown(hwnd, (wparam & 0xFFFF) as u16);
             0

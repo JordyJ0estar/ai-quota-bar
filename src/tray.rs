@@ -1,5 +1,4 @@
-// Ícono en la bandeja del sistema y menú contextual (puerto de NotifyIcon y ContextMenuStrip).
-use std::ffi::OsStr;
+// Ícono en la bandeja del sistema y definición del menú contextual compartido.
 use std::ptr;
 
 use windows_sys::Win32::Foundation::HWND;
@@ -9,21 +8,21 @@ use windows_sys::Win32::UI::Shell::{
     NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetSystemMetrics, LoadIconW,
-    LoadImageW, PostMessageW, SetForegroundWindow, TrackPopupMenu, HICON, HMENU, IDI_APPLICATION,
-    IMAGE_ICON, LR_DEFAULTCOLOR, MF_CHECKED, MF_SEPARATOR, MF_STRING, SM_CXICON, SM_CXSMICON,
-    SM_CYICON, SM_CYSMICON, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_NULL,
+    DestroyIcon, GetSystemMetrics, LoadIconW, LoadImageW, HICON, IDI_APPLICATION, IMAGE_ICON,
+    LR_DEFAULTCOLOR, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, WM_APP,
 };
 
 use crate::config::Settings;
-use crate::util::wide_str;
+use crate::menu::{self, MenuItem, MenuPalette, PopupAnchor};
+use crate::plan::NeedsSession;
 
 pub const APP_NAME: &str = "AI Quota Bar";
 pub const WM_APP_TRAY: u32 = WM_APP + 2;
 
 const TRAY_UID: u32 = 1;
+const IDM_SESSION: u32 = 1000;
 const IDM_SETTINGS: u32 = 1001;
-const IDM_REFRESH: u32 = 1002;
+pub const IDM_REFRESH: u32 = 1002;
 const IDM_PIN: u32 = 1003;
 const IDM_HIDE: u32 = 1004;
 const IDM_TASKBAR: u32 = 1005;
@@ -31,6 +30,7 @@ const IDM_CLOSE: u32 = 1006;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuAction {
+    ReactivateSession,
     Settings,
     Refresh,
     TogglePin,
@@ -175,66 +175,85 @@ impl Drop for Tray {
     }
 }
 
-struct MenuGuard(HMENU);
-impl Drop for MenuGuard {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe {
-                DestroyMenu(self.0);
-            }
-        }
+/// Construye las entradas del menú contextual compartido por widget, tira y bandeja.
+pub fn context_menu_items(s: &Settings, session: Option<NeedsSession>) -> Vec<MenuItem> {
+    let mut items = Vec::with_capacity(8);
+    if let Some(need) = session {
+        items.push(MenuItem::Action {
+            id: IDM_SESSION,
+            label: need.menu_label().to_string(),
+            icon: Some("\u{E72C}"),
+            checked: false,
+            disabled: false,
+        });
+        items.push(MenuItem::Separator);
     }
-}
-
-/// Muestra el menú contextual en pantalla y devuelve la acción elegida (sin mantener préstamos vivos).
-pub fn show_context_menu(owner: HWND, s: &Settings, x: i32, y: i32) -> Option<MenuAction> {
-    let menu = MenuGuard(unsafe { CreatePopupMenu() });
-    if menu.0.is_null() {
-        return None;
-    }
-    append_item(menu.0, IDM_SETTINGS, "Ajustes…", false);
-    append_item(menu.0, IDM_REFRESH, "Actualizar", false);
+    items.push(MenuItem::Action {
+        id: IDM_SETTINGS,
+        label: "Ajustes…".to_string(),
+        icon: Some("\u{E713}"),
+        checked: false,
+        disabled: false,
+    });
+    items.push(MenuItem::Action {
+        id: IDM_REFRESH,
+        label: "Actualizar".to_string(),
+        icon: Some("\u{E895}"),
+        checked: false,
+        disabled: false,
+    });
     if !s.taskbar {
         // En modo barra el widget actúa como tarjeta: no se fija ni se oculta en la bandeja.
-        append_item(menu.0, IDM_PIN, "Fijar encima de otras ventanas", s.pinned);
+        items.push(MenuItem::Action {
+            id: IDM_PIN,
+            label: "Fijar encima de otras ventanas".to_string(),
+            icon: None,
+            checked: s.pinned,
+            disabled: false,
+        });
         let hide_label = if s.hidden {
             "Mostrar widget"
         } else {
             "Ocultar en la bandeja"
         };
-        append_item(menu.0, IDM_HIDE, hide_label, false);
+        items.push(MenuItem::Action {
+            id: IDM_HIDE,
+            label: hide_label.to_string(),
+            icon: None,
+            checked: false,
+            disabled: false,
+        });
     }
-    append_item(
-        menu.0,
-        IDM_TASKBAR,
-        "Mostrar en la barra de tareas",
-        s.taskbar,
-    );
-    unsafe {
-        AppendMenuW(menu.0, MF_SEPARATOR, 0, ptr::null());
-    }
-    append_item(menu.0, IDM_CLOSE, "Cerrar", false);
+    items.push(MenuItem::Action {
+        id: IDM_TASKBAR,
+        label: "Mostrar en la barra de tareas".to_string(),
+        icon: None,
+        checked: s.taskbar,
+        disabled: false,
+    });
+    items.push(MenuItem::Separator);
+    items.push(MenuItem::Action {
+        id: IDM_CLOSE,
+        label: "Cerrar".to_string(),
+        icon: Some("\u{E711}"),
+        checked: false,
+        disabled: false,
+    });
+    items
+}
 
-    // Sin SetForegroundWindow + WM_NULL posterior el menú no se cierra al hacer clic afuera.
-    unsafe {
-        SetForegroundWindow(owner);
-    }
-    let cmd = unsafe {
-        TrackPopupMenu(
-            menu.0,
-            TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
-            x,
-            y,
-            0,
-            owner,
-            ptr::null(),
-        )
-    } as u32;
-    unsafe {
-        PostMessageW(owner, WM_NULL, 0, 0);
-    }
-
+/// Muestra el menú contextual estilizado (o del sistema en alto contraste) sin mantener préstamos vivos.
+pub fn show_context_menu(
+    owner: HWND,
+    s: &Settings,
+    session: Option<NeedsSession>,
+    anchor: PopupAnchor,
+) -> Option<MenuAction> {
+    let items = context_menu_items(s, session);
+    let palette = MenuPalette::from_settings(s);
+    let cmd = menu::show_popup(owner, &items, &palette, anchor, None)?;
     match cmd {
+        IDM_SESSION => Some(MenuAction::ReactivateSession),
         IDM_SETTINGS => Some(MenuAction::Settings),
         IDM_REFRESH => Some(MenuAction::Refresh),
         IDM_PIN => Some(MenuAction::TogglePin),
@@ -242,14 +261,6 @@ pub fn show_context_menu(owner: HWND, s: &Settings, x: i32, y: i32) -> Option<Me
         IDM_TASKBAR => Some(MenuAction::ToggleTaskbar),
         IDM_CLOSE => Some(MenuAction::Close),
         _ => None,
-    }
-}
-
-fn append_item(menu: HMENU, id: u32, label: &str, checked: bool) {
-    let flags = MF_STRING | if checked { MF_CHECKED } else { 0 };
-    let w = wide_str(OsStr::new(label));
-    unsafe {
-        AppendMenuW(menu, flags, id as usize, w.as_ptr());
     }
 }
 
