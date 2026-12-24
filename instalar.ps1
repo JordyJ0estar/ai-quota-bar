@@ -83,9 +83,10 @@ if (Test-Path $localExe) {
 } elseif ($cargo) {
   Say 'Se va a compilar el programa. Tarda cerca de un minuto; al terminar aparecerá otra ventana.'
   Stop-Widget $PSScriptRoot
-  $build = Start-Process $cargo.Source 'build --release --target-dir target' -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -Wait -PassThru
+  # Con & y no con Start-Process: cargo.exe es un enlace a rustup.exe y Start-Process ejecutaría «rustup build».
+  & $cargo.Source build --release --manifest-path (Join-Path $PSScriptRoot 'Cargo.toml') --target-dir (Join-Path $PSScriptRoot 'target')
   $src = Join-Path $PSScriptRoot 'target\release\AIQuotaBar.exe'
-  if (-not $build -or $build.ExitCode -ne 0 -or -not (Test-Path $src)) {
+  if ($LASTEXITCODE -ne 0 -or -not (Test-Path $src)) {
     Say 'No se pudo compilar AI Quota Bar con Cargo.' 'Error'
     exit 1
   }
