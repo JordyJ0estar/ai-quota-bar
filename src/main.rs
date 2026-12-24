@@ -26,12 +26,13 @@ mod widget;
 use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, FILETIME, HANDLE, HWND, LPARAM, WAIT_OBJECT_0,
@@ -72,10 +73,14 @@ use config::{Consent, Paths, Settings, Startup};
 use gemini::Gemini;
 use gfx::Color;
 use model::{Level, LocalRow, Provider, Row, Show, Strip, StripCell, View};
-use plan::Plan;
+use plan::{NeedsSession, Plan};
 use tray::APP_NAME;
 use util::wide_str;
 
+const LOGIN_POLL: Duration = Duration::from_secs(5);
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+#[derive(Debug)]
 enum WorkerCmd {
     Initial(Consent, Show, bool),
     Refresh {
@@ -83,17 +88,32 @@ enum WorkerCmd {
         show: Show,
         fresh: bool,
     },
+    Reactivate {
+        consent: Consent,
+        show: Show,
+    },
     Shutdown,
+}
+
+struct PendingLogin {
+    cred_dir: PathBuf,
+    initial_mtime: Option<SystemTime>,
+    deadline: Instant,
+    next_check: Instant,
+    consent: Consent,
+    show: Show,
 }
 
 // REVOKED lo pone solo app::revoke (no se guardan ajustes); STOPPED, el cierre normal del hilo de trabajo.
 static REVOKED: AtomicBool = AtomicBool::new(false);
 static STOPPED: AtomicBool = AtomicBool::new(false);
+static REACTIVATING: AtomicBool = AtomicBool::new(false);
 
 struct BenchCtx {
     started: Instant,
     file: PathBuf,
     demo: bool,
+    vencida: bool,
     initial_build_ms: f64,
     view: View,
 }
@@ -149,6 +169,32 @@ pub(crate) fn request_reload() {
             let _ = s.send(WorkerCmd::Initial(consent, show, false));
         }
     });
+}
+
+/// Pide al hilo de trabajo reactivar la sesión de Claude (solo tras clic del usuario).
+pub(crate) fn request_reactivate() {
+    if REVOKED.load(Ordering::Relaxed) || app::is_bench() {
+        return;
+    }
+    let consent = app::consent();
+    if !consent.usage || !consent.plan {
+        return;
+    }
+    let show = show_now();
+    if !show.claude {
+        return;
+    }
+    if REACTIVATING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let sent = WORKER_TX.with(|tx| {
+        tx.borrow()
+            .as_ref()
+            .is_some_and(|s| s.send(WorkerCmd::Reactivate { consent, show }).is_ok())
+    });
+    if !sent {
+        REACTIVATING.store(false, Ordering::Release);
+    }
 }
 
 /// Detiene el hilo de trabajo para que no lea ni escriba cachés tras revocar o al cerrar.
@@ -242,6 +288,7 @@ fn main() {
         .and_then(|pos| args.get(pos + 1))
         .map(PathBuf::from);
     let demo = args.iter().any(|a| a == "--demo");
+    let vencida = args.iter().any(|a| a == "--vencida");
     let at_startup = args.iter().any(|a| a == "--startup");
     let is_bench = bench_file.is_some();
 
@@ -278,7 +325,7 @@ fn main() {
             c.usage = true;
             c.account = ask_consent(Consent::notice_account(), true);
             c.plan = ask_consent(&Consent::notice_plan(&paths), true);
-            if gemini::detected(&paths) {
+            if gemini::find_agy().is_some() {
                 c.gemini = ask_consent(&Consent::notice_gemini(&paths), true);
             }
             if !is_bench {
@@ -324,14 +371,14 @@ fn main() {
     if let Some(file) = bench_file {
         let t_build = Instant::now();
         let view = if demo {
-            demo_view()
+            demo_view(vencida)
         } else if consent.usage {
             let mut c = Claude::new(&paths);
             let mut p = Plan::new(&paths);
             let mut g = Gemini::new(&paths);
             model::build_cached(&paths, &mut c, &mut p, &mut g, &consent, show_now())
         } else {
-            demo_view()
+            demo_view(false)
         };
         let initial_build_ms = t_build.elapsed().as_secs_f64() * 1000.0;
 
@@ -340,6 +387,7 @@ fn main() {
                 started,
                 file,
                 demo,
+                vencida,
                 initial_build_ms,
                 view: view.clone(),
             });
@@ -384,6 +432,135 @@ fn ask_consent(notice: &str, optional: bool) -> bool {
     }
 }
 
+/// Fusiona dos comandos en cola sin perder `Shutdown`, `Reactivate` ni un refresco manual.
+fn merge_cmd(prev: WorkerCmd, next: WorkerCmd) -> WorkerCmd {
+    if matches!(prev, WorkerCmd::Shutdown) || matches!(next, WorkerCmd::Shutdown) {
+        return WorkerCmd::Shutdown;
+    }
+    let prev_fresh = matches!(
+        prev,
+        WorkerCmd::Refresh { fresh: true, .. } | WorkerCmd::Initial(_, _, true)
+    );
+    match (prev, next) {
+        (WorkerCmd::Reactivate { .. }, WorkerCmd::Refresh { consent, show, .. })
+        | (WorkerCmd::Reactivate { .. }, WorkerCmd::Initial(consent, show, _))
+        | (_, WorkerCmd::Reactivate { consent, show }) => WorkerCmd::Reactivate { consent, show },
+        (_, WorkerCmd::Initial(consent, show, fresh)) => {
+            WorkerCmd::Initial(consent, show, fresh || prev_fresh)
+        }
+        (_, WorkerCmd::Refresh { consent, show, fresh }) => WorkerCmd::Refresh {
+            consent,
+            show,
+            fresh: fresh || prev_fresh,
+        },
+        (_, WorkerCmd::Shutdown) => WorkerCmd::Shutdown,
+    }
+}
+
+fn set_reactivating_note(view: &mut View) {
+    if let Some(p) = view.providers.iter_mut().find(|p| p.name == "Claude") {
+        p.note = Some("Reactivando la sesión…".to_string());
+        p.warn = false;
+        p.action = None;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_reactivate(
+    hwnd_raw: isize,
+    paths: &Paths,
+    claude: &mut Claude,
+    plan: &mut Plan,
+    gemini: &mut Gemini,
+    consent: Consent,
+    show: Show,
+    pending_login: &mut Option<PendingLogin>,
+) {
+    if !consent.usage || !consent.plan || !show.claude {
+        *pending_login = None;
+        REACTIVATING.store(false, Ordering::Release);
+        if consent.usage {
+            let view = model::build(paths, claude, plan, gemini, &consent, show, false);
+            post_view(hwnd_raw, view);
+        }
+        return;
+    }
+    plan.load_cached(consent.account);
+    let Some(need) = plan.needs_session() else {
+        *pending_login = None;
+        REACTIVATING.store(false, Ordering::Release);
+        return;
+    };
+
+    let mut progress = model::build_cached(paths, claude, plan, gemini, &consent, show);
+    set_reactivating_note(&mut progress);
+    post_view(hwnd_raw, progress);
+
+    let Some(exe) = plan::find_claude() else {
+        plan.set_not_installed();
+        *pending_login = None;
+        REACTIVATING.store(false, Ordering::Release);
+        let view = model::build_cached(paths, claude, plan, gemini, &consent, show);
+        post_view(hwnd_raw, view);
+        return;
+    };
+
+    if need == NeedsSession::Renew {
+        if let Err(io::ErrorKind::NotFound) = plan::run_renew(&exe, worker_off) {
+            plan.set_not_installed();
+            *pending_login = None;
+            REACTIVATING.store(false, Ordering::Release);
+            let view = model::build_cached(paths, claude, plan, gemini, &consent, show);
+            post_view(hwnd_raw, view);
+            return;
+        }
+        if worker_off() {
+            REACTIVATING.store(false, Ordering::Release);
+            return;
+        }
+        plan.fetch_now(consent.account);
+        if worker_off() {
+            REACTIVATING.store(false, Ordering::Release);
+            return;
+        }
+        if plan.needs_session().is_none() {
+            *pending_login = None;
+            REACTIVATING.store(false, Ordering::Release);
+            let view = model::build_cached(paths, claude, plan, gemini, &consent, show);
+            post_view(hwnd_raw, view);
+            return;
+        }
+    }
+
+    let initial_mtime = plan::credentials_mtime(&paths.claude_dir);
+    match plan::spawn_login(&exe) {
+        Ok(()) => {
+            let now_i = Instant::now();
+            *pending_login = Some(PendingLogin {
+                cred_dir: paths.claude_dir.clone(),
+                initial_mtime,
+                deadline: now_i + LOGIN_TIMEOUT,
+                next_check: now_i + LOGIN_POLL,
+                consent,
+                show,
+            });
+        }
+        Err(io::ErrorKind::NotFound) => {
+            plan.set_not_installed();
+            *pending_login = None;
+            REACTIVATING.store(false, Ordering::Release);
+            let view = model::build_cached(paths, claude, plan, gemini, &consent, show);
+            post_view(hwnd_raw, view);
+        }
+        Err(_) => {
+            *pending_login = None;
+            REACTIVATING.store(false, Ordering::Release);
+            let view = model::build_cached(paths, claude, plan, gemini, &consent, show);
+            post_view(hwnd_raw, view);
+        }
+    }
+}
+
 fn start_worker(hwnd_raw: isize, initial_consent: Consent, initial_show: Show) {
     let (tx, rx) = mpsc::channel::<WorkerCmd>();
     let _ = tx.send(WorkerCmd::Initial(initial_consent, initial_show, false));
@@ -396,70 +573,168 @@ fn start_worker(hwnd_raw: isize, initial_consent: Consent, initial_show: Show) {
             let mut claude = Claude::new(&paths);
             let mut plan = Plan::new(&paths);
             let mut gemini = Gemini::new(&paths);
+            let mut pending_login: Option<PendingLogin> = None;
 
-            while let Ok(mut cmd) = rx.recv() {
-                // Fusiona peticiones acumuladas mientras se esperaba red o `agy`.
-                while let Ok(next) = rx.try_recv() {
-                    // Un refresco manual en cola no se pierde al fusionar.
-                    let prev_fresh = matches!(
-                        cmd,
-                        WorkerCmd::Refresh { fresh: true, .. } | WorkerCmd::Initial(_, _, true)
-                    );
-                    match next {
-                        WorkerCmd::Shutdown => return,
-                        WorkerCmd::Initial(c, show, fresh) => {
-                            cmd = WorkerCmd::Initial(c, show, fresh || prev_fresh)
+            loop {
+                let first = match pending_login.as_ref() {
+                    None => match rx.recv() {
+                        Ok(c) => Some(c),
+                        Err(_) => break,
+                    },
+                    Some(pl) => {
+                        let wait = pl.next_check.saturating_duration_since(Instant::now());
+                        match rx.recv_timeout(wait) {
+                            Ok(c) => Some(c),
+                            Err(mpsc::RecvTimeoutError::Timeout) => None,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+                    }
+                };
+                if worker_off() {
+                    break;
+                }
+
+                if let Some(mut cmd) = first {
+                    // Fusiona peticiones acumuladas mientras se esperaba red o `agy`.
+                    while let Ok(next) = rx.try_recv() {
+                        cmd = merge_cmd(cmd, next);
+                    }
+                    if worker_off() || matches!(cmd, WorkerCmd::Shutdown) {
+                        break;
+                    }
+                    match cmd {
+                        WorkerCmd::Shutdown => break,
+                        WorkerCmd::Initial(consent, show, fresh) => {
+                            if !consent.usage {
+                                continue;
+                            }
+                            if !consent.plan || !show.claude {
+                                pending_login = None;
+                                REACTIVATING.store(false, Ordering::Release);
+                            }
+                            let mut cached = model::build_cached(
+                                &paths, &mut claude, &mut plan, &mut gemini, &consent, show,
+                            );
+                            if pending_login.is_some() && plan.needs_session().is_some() {
+                                set_reactivating_note(&mut cached);
+                            }
+                            post_view(hwnd_raw, cached);
+                            if worker_off() {
+                                break;
+                            }
+                            let mut full = model::build(
+                                &paths, &mut claude, &mut plan, &mut gemini, &consent, show, fresh,
+                            );
+                            if let Some(ref mut pl) = pending_login {
+                                pl.consent = consent;
+                                pl.show = show;
+                                if fresh || plan.needs_session().is_none() {
+                                    pending_login = None;
+                                    REACTIVATING.store(false, Ordering::Release);
+                                } else {
+                                    set_reactivating_note(&mut full);
+                                }
+                            }
+                            post_view(hwnd_raw, full);
                         }
                         WorkerCmd::Refresh {
                             consent,
                             show,
                             fresh,
                         } => {
-                            cmd = WorkerCmd::Refresh {
+                            if !consent.usage {
+                                continue;
+                            }
+                            if !consent.plan || !show.claude {
+                                pending_login = None;
+                                REACTIVATING.store(false, Ordering::Release);
+                            }
+                            if fresh {
+                                if let Some(ref pl) = pending_login {
+                                    let m = plan::credentials_mtime(&pl.cred_dir);
+                                    if m.is_some() && m != pl.initial_mtime {
+                                        plan.fetch_now(consent.account);
+                                    }
+                                }
+                            }
+                            let mut view = model::build(
+                                &paths, &mut claude, &mut plan, &mut gemini, &consent, show, fresh,
+                            );
+                            if let Some(ref mut pl) = pending_login {
+                                pl.consent = consent;
+                                pl.show = show;
+                                if fresh || plan.needs_session().is_none() {
+                                    pending_login = None;
+                                    REACTIVATING.store(false, Ordering::Release);
+                                } else {
+                                    set_reactivating_note(&mut view);
+                                }
+                            }
+                            post_view(hwnd_raw, view);
+                        }
+                        WorkerCmd::Reactivate { consent, show } => {
+                            handle_reactivate(
+                                hwnd_raw,
+                                &paths,
+                                &mut claude,
+                                &mut plan,
+                                &mut gemini,
                                 consent,
                                 show,
-                                fresh: fresh || prev_fresh,
-                            };
+                                &mut pending_login,
+                            );
+                            if worker_off() {
+                                break;
+                            }
                         }
                     }
+                    continue;
                 }
-                if worker_off() {
-                    return;
-                }
-                match cmd {
-                    WorkerCmd::Shutdown => return,
-                    WorkerCmd::Initial(consent, show, fresh) => {
-                        if !consent.usage {
-                            continue;
+
+                // Espera de login sin bloquear refrescos: revisa mtime cada 5 s hasta 5 min.
+                if let Some(pl) = pending_login.as_mut() {
+                    let now_i = Instant::now();
+                    let cur_mtime = plan::credentials_mtime(&pl.cred_dir);
+                    if cur_mtime.is_some() && cur_mtime != pl.initial_mtime {
+                        let pl = pending_login.take().unwrap();
+                        if pl.consent.usage && pl.consent.plan && pl.show.claude {
+                            plan.fetch_now(pl.consent.account);
+                            if worker_off() {
+                                break;
+                            }
+                            REACTIVATING.store(false, Ordering::Release);
+                            let view = model::build_cached(
+                                &paths,
+                                &mut claude,
+                                &mut plan,
+                                &mut gemini,
+                                &pl.consent,
+                                pl.show,
+                            );
+                            post_view(hwnd_raw, view);
+                        } else {
+                            REACTIVATING.store(false, Ordering::Release);
                         }
-                        // Primera vista solo desde cachés locales, luego la consulta completa.
-                        let cached = model::build_cached(
-                            &paths, &mut claude, &mut plan, &mut gemini, &consent, show,
-                        );
-                        post_view(hwnd_raw, cached);
-                        if worker_off() {
-                            return;
+                    } else if now_i >= pl.deadline {
+                        let pl = pending_login.take().unwrap();
+                        REACTIVATING.store(false, Ordering::Release);
+                        if pl.consent.usage {
+                            let view = model::build_cached(
+                                &paths,
+                                &mut claude,
+                                &mut plan,
+                                &mut gemini,
+                                &pl.consent,
+                                pl.show,
+                            );
+                            post_view(hwnd_raw, view);
                         }
-                        let full = model::build(
-                            &paths, &mut claude, &mut plan, &mut gemini, &consent, show, fresh,
-                        );
-                        post_view(hwnd_raw, full);
-                    }
-                    WorkerCmd::Refresh {
-                        consent,
-                        show,
-                        fresh,
-                    } => {
-                        if !consent.usage {
-                            continue;
-                        }
-                        let view = model::build(
-                            &paths, &mut claude, &mut plan, &mut gemini, &consent, show, fresh,
-                        );
-                        post_view(hwnd_raw, view);
+                    } else {
+                        pl.next_check = now_i + LOGIN_POLL;
                     }
                 }
             }
+            REACTIVATING.store(false, Ordering::Release);
         });
 }
 
@@ -520,7 +795,7 @@ fn run_bench() {
     for _ in 0..5 {
         let sw = Instant::now();
         last_view = if ctx.demo || !consent.usage {
-            demo_view()
+            demo_view(ctx.demo && ctx.vencida)
         } else {
             model::build(&paths, &mut claude, &mut plan, &mut gemini, &consent, show_now(), false)
         };
@@ -689,8 +964,17 @@ fn query_cpu_ms() -> f64 {
     (to_u64(kernel).saturating_add(to_u64(user))) as f64 / 10_000.0
 }
 
-/// Vista fija para `--bench --demo`: Claude 59%/67%, Gemini 7%/3%, una nota de aviso y una fila al 100%.
-fn demo_view() -> View {
+/// Vista fija para `--bench --demo` (y con `--vencida`, Claude con sesión vencida y acción Reactivar).
+fn demo_view(vencida: bool) -> View {
+    let (claude_note, claude_warn, claude_action) = if vencida {
+        (
+            Some("de hace 12 min · la sesión de Claude venció".to_string()),
+            true,
+            Some(NeedsSession::Renew),
+        )
+    } else {
+        (None, false, None)
+    };
     let providers = vec![
         Provider {
             name: "Claude".to_string(),
@@ -717,8 +1001,9 @@ fn demo_view() -> View {
                     hint: "usados en este PC 142.8M".to_string(),
                 },
             ],
-            note: None,
-            warn: false,
+            note: claude_note,
+            warn: claude_warn,
+            action: claude_action,
             hint: Some("usuario@ejemplo.com".to_string()),
         },
         Provider {
@@ -748,6 +1033,7 @@ fn demo_view() -> View {
             ],
             note: Some("de hace 12 min · agy tardó demasiado en responder".to_string()),
             warn: true,
+            action: None,
             hint: None,
         },
         Provider {
@@ -777,6 +1063,7 @@ fn demo_view() -> View {
             ],
             note: None,
             warn: false,
+            action: None,
             hint: None,
         },
     ];
@@ -863,5 +1150,103 @@ fn demo_view() -> View {
         mini_level: Level::Ok,
         tray: "Claude 59% · Gemini 7%".to_string(),
         strip,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_cmds_keeps_reactivation_and_shutdown() {
+        let c1 = Consent {
+            usage: true,
+            account: false,
+            plan: true,
+            gemini: false,
+        };
+        let c2 = Consent {
+            usage: true,
+            account: true,
+            plan: true,
+            gemini: true,
+        };
+        let s1 = Show {
+            claude: true,
+            gemini: false,
+        };
+        let s2 = Show {
+            claude: true,
+            gemini: true,
+        };
+
+        // Un refresco posterior no borra la reactivación en cola y actualiza consent/show.
+        let m = merge_cmd(
+            WorkerCmd::Reactivate {
+                consent: c1.clone(),
+                show: s1,
+            },
+            WorkerCmd::Refresh {
+                consent: c2.clone(),
+                show: s2,
+                fresh: false,
+            },
+        );
+        assert!(matches!(
+            m,
+            WorkerCmd::Reactivate {
+                consent: Consent { account: true, plan: true, .. },
+                show: Show { claude: true, gemini: true },
+            }
+        ));
+
+        // Initial posterior tampoco borra Reactivate.
+        let m2 = merge_cmd(
+            WorkerCmd::Reactivate {
+                consent: c1.clone(),
+                show: s1,
+            },
+            WorkerCmd::Initial(c2.clone(), s2, true),
+        );
+        assert!(matches!(m2, WorkerCmd::Reactivate { .. }));
+
+        // Reactivate tras un Refresh prevalece.
+        let m3 = merge_cmd(
+            WorkerCmd::Refresh {
+                consent: c1.clone(),
+                show: s1,
+                fresh: true,
+            },
+            WorkerCmd::Reactivate {
+                consent: c2.clone(),
+                show: s2,
+            },
+        );
+        assert!(matches!(m3, WorkerCmd::Reactivate { .. }));
+
+        // Shutdown siempre gana.
+        let m4 = merge_cmd(
+            WorkerCmd::Reactivate {
+                consent: c1.clone(),
+                show: s1,
+            },
+            WorkerCmd::Shutdown,
+        );
+        assert!(matches!(m4, WorkerCmd::Shutdown));
+
+        // Un refresco manual sigue conservándose entre refrescos normales.
+        let m5 = merge_cmd(
+            WorkerCmd::Refresh {
+                consent: c1,
+                show: s1,
+                fresh: true,
+            },
+            WorkerCmd::Refresh {
+                consent: c2,
+                show: s2,
+                fresh: false,
+            },
+        );
+        assert!(matches!(m5, WorkerCmd::Refresh { fresh: true, .. }));
     }
 }

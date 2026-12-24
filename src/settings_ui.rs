@@ -97,6 +97,7 @@ const ID_EDIT_SEARCH: usize = 101;
 const ID_EDIT_HEX: usize = 102;
 const CLASS_NAME: &str = "AIQuotaBarSettingsWindow";
 const APP_TITLE: &str = "AI Quota Bar";
+const APP_VERSION_LABEL: &str = concat!("AI Quota Bar ", env!("CARGO_PKG_VERSION"));
 const WIN_TITLE: &str = "Ajustes · AI Quota Bar";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -580,7 +581,7 @@ fn compute_layout(
         sy += px(40.0, k);
     }
 
-    let brand_h = measure_canvas.measure(APP_TITLE, &fonts.small).1;
+    let brand_h = measure_canvas.measure(APP_VERSION_LABEL, &fonts.small).1;
     lo.brand_rect = Rect::new(
         px(20.0, k),
         client_h - px(82.0, k),
@@ -1120,7 +1121,7 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>) {
 
     // Pie de barra lateral
     c.text(
-        APP_TITLE,
+        APP_VERSION_LABEL,
         &f.small,
         C_MUTED,
         lo.brand_rect,

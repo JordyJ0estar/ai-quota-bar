@@ -7,7 +7,8 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM}
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromPoint,
-    MonitorFromRect, UpdateWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, SRCCOPY,
+    MonitorFromRect, ScreenToClient, UpdateWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    PAINTSTRUCT, SRCCOPY,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::RemoteDesktop::{
@@ -21,24 +22,27 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, GetClientRect, GetCursorPos,
-    GetWindowRect, IsWindowVisible, KillTimer, LoadCursorW, MessageBoxW, PeekMessageW,
-    PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SendMessageW,
-    SetForegroundWindow, SetLayeredWindowAttributes, SetTimer, SetWindowPos, ShowWindow,
-    SystemParametersInfoW, HICON, HTCAPTION, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDYES,
-    LWA_ALPHA, MB_ICONQUESTION, MB_YESNO, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PM_REMOVE,
-    SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
-    SW_SHOW, SW_SHOWNOACTIVATE, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_CONTEXTMENU,
-    WM_DESTROY, WM_DPICHANGED, WM_ENDSESSION, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_NCLBUTTONDOWN, WM_PAINT, WM_POWERBROADCAST, WM_RBUTTONUP, WM_TIMER,
-    WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
-    WTS_SESSION_UNLOCK,
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
+    DestroyWindow, GetClientRect, GetCursorPos, GetWindowRect, IsWindowVisible, KillTimer,
+    LoadCursorW, MessageBoxW, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW,
+    RegisterWindowMessageW, SendMessageW, SetCursor, SetForegroundWindow,
+    SetLayeredWindowAttributes, SetTimer, SetWindowPos, ShowWindow, SystemParametersInfoW,
+    TrackPopupMenu, HICON, HMENU, HTCAPTION, HTCLIENT, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW,
+    IDC_HAND, IDYES, LWA_ALPHA, MB_ICONQUESTION, MB_YESNO, MF_CHECKED, MF_SEPARATOR, MF_STRING,
+    PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PM_REMOVE, SPI_GETWORKAREA, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE,
+    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CLOSE,
+    WM_CONTEXTMENU, WM_DESTROY, WM_DPICHANGED, WM_ENDSESSION, WM_ERASEBKGND, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCLBUTTONDOWN, WM_NULL, WM_PAINT, WM_POWERBROADCAST,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_LAYERED,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WTS_SESSION_UNLOCK,
 };
 
 use crate::app;
 use crate::config::Settings;
 use crate::gfx::{self, Align, Bitmap, Canvas, Color, Font, Logo, Rect, Weight};
 use crate::model::{Level, Row, View};
+use crate::plan::NeedsSession;
 use crate::settings_ui;
 use crate::strip;
 use crate::tray::{self, MenuAction, Tray, APP_NAME, WM_APP_TRAY};
@@ -62,6 +66,7 @@ enum HitKind {
     Min,
     Hide,
     Gear,
+    SessionAction(NeedsSession),
     Hint(String),
 }
 
@@ -1368,10 +1373,18 @@ fn layout_and_draw(
         0.0
     };
 
+    let mut act_min_w = 0.0f32;
+    for prov in &v.providers {
+        if let Some(act) = prov.action {
+            act_min_w = act_min_w.max(pad + mc.measure(act.label(), &fonts.fs).0 + pad);
+        }
+    }
+
     let width = rows_min_w
         .max(hdr_min_w)
         .max(footer_min_w)
         .max(classic_min_w)
+        .max(act_min_w)
         .ceil();
     let content_w = width - 2.0 * pad;
     let bar_w = (content_w - label_w - pct_w - left_part - right_w - 3.0 * col_gap).max(min_bar_w);
@@ -1442,23 +1455,93 @@ fn layout_and_draw(
         }
         y += header_h + (2.0 * scale).round();
 
-        // Nota del proveedor: texto pequeño envuelto hasta 2 líneas, color warn si es aviso.
-        if let Some(ref note) = prov.note {
-            let (_, raw_h) = mc.measure_wrapped(note, &fonts.fs, content_w);
-            let max_h = (2.0 * small_h).ceil();
-            let note_h = raw_h.min(max_h).max(small_h);
+        // Nota del proveedor y acción clicable ("Reactivar" / "Iniciar sesión"), sin recortes a ningún ancho.
+        let act_gap = (8.0 * scale).round();
+        let draw_action = |target: &mut Option<&mut Canvas<'_>>,
+                           hits: &mut Vec<Hit>,
+                           act: NeedsSession,
+                           ax: f32,
+                           ay: f32,
+                           aw: f32| {
+            hits.push(Hit {
+                rect: Rect::new(ax, ay, aw, small_h),
+                kind: HitKind::SessionAction(act),
+            });
             if let Some(c) = target.as_deref_mut() {
+                c.text(
+                    act.label(),
+                    &fonts.fs,
+                    look.accent,
+                    Rect::new(ax, ay, aw + 2.0, small_h),
+                    Align::Near,
+                    Align::Near,
+                );
+                let uw = (1.0 * scale).max(1.0);
+                let uy = ay + small_h - uw * 0.5;
+                c.line(ax, uy, ax + aw, uy, look.accent, uw);
+            }
+        };
+
+        match (prov.note.as_deref(), prov.action) {
+            (Some(note), Some(act)) => {
+                let act_w = mc.measure(act.label(), &fonts.fs).0;
+                let note_w = mc.measure(note, &fonts.fs).0;
                 let col = if prov.warn { look.warn } else { look.dim };
-                let r = Rect::new(pad, y, content_w, note_h);
-                if raw_h > max_h {
-                    c.clip(r);
-                    c.text_wrapped(note, &fonts.fs, col, r, Align::Near, Align::Near);
-                    c.unclip();
+                if !note.contains('\n') && note_w + act_gap + act_w <= content_w {
+                    if let Some(c) = target.as_deref_mut() {
+                        c.text(
+                            note,
+                            &fonts.fs,
+                            col,
+                            Rect::new(pad, y, note_w + 2.0, small_h),
+                            Align::Near,
+                            Align::Near,
+                        );
+                    }
+                    draw_action(&mut target, hits, act, pad + note_w + act_gap, y, act_w);
+                    y += small_h + (4.0 * scale).round();
                 } else {
-                    c.text_wrapped(note, &fonts.fs, col, r, Align::Near, Align::Near);
+                    let (_, raw_h) = mc.measure_wrapped(note, &fonts.fs, content_w);
+                    let max_h = (2.0 * small_h).ceil();
+                    let note_h = raw_h.min(max_h).max(small_h);
+                    if let Some(c) = target.as_deref_mut() {
+                        let r = Rect::new(pad, y, content_w, note_h);
+                        if raw_h > max_h {
+                            c.clip(r);
+                            c.text_wrapped(note, &fonts.fs, col, r, Align::Near, Align::Near);
+                            c.unclip();
+                        } else {
+                            c.text_wrapped(note, &fonts.fs, col, r, Align::Near, Align::Near);
+                        }
+                    }
+                    y += note_h + (2.0 * scale).round();
+                    draw_action(&mut target, hits, act, pad, y, act_w);
+                    y += small_h + (4.0 * scale).round();
                 }
             }
-            y += note_h + (4.0 * scale).round();
+            (Some(note), None) => {
+                let (_, raw_h) = mc.measure_wrapped(note, &fonts.fs, content_w);
+                let max_h = (2.0 * small_h).ceil();
+                let note_h = raw_h.min(max_h).max(small_h);
+                if let Some(c) = target.as_deref_mut() {
+                    let col = if prov.warn { look.warn } else { look.dim };
+                    let r = Rect::new(pad, y, content_w, note_h);
+                    if raw_h > max_h {
+                        c.clip(r);
+                        c.text_wrapped(note, &fonts.fs, col, r, Align::Near, Align::Near);
+                        c.unclip();
+                    } else {
+                        c.text_wrapped(note, &fonts.fs, col, r, Align::Near, Align::Near);
+                    }
+                }
+                y += note_h + (4.0 * scale).round();
+            }
+            (None, Some(act)) => {
+                let act_w = mc.measure(act.label(), &fonts.fs).0;
+                draw_action(&mut target, hits, act, pad, y, act_w);
+                y += small_h + (4.0 * scale).round();
+            }
+            (None, None) => {}
         }
 
         if !prov.rows.is_empty() {
@@ -1798,6 +1881,78 @@ fn toggle_hidden() {
     app::change(|x| x.hidden = true);
 }
 
+struct MenuGuard(HMENU);
+impl Drop for MenuGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                DestroyMenu(self.0);
+            }
+        }
+    }
+}
+
+fn append_menu_item(menu: HMENU, id: u32, label: &str, checked: bool) {
+    let flags = MF_STRING | if checked { MF_CHECKED } else { 0 };
+    let w = wide_str(OsStr::new(label));
+    unsafe {
+        AppendMenuW(menu, flags, id as usize, w.as_ptr());
+    }
+}
+
+/// Menú contextual compartido (widget, tira y bandeja) con la entrada de sesión de Claude primero.
+fn show_context_menu_with_session(
+    owner: HWND,
+    s: &Settings,
+    session: NeedsSession,
+    x: i32,
+    y: i32,
+) -> Option<u32> {
+    let menu = MenuGuard(unsafe { CreatePopupMenu() });
+    if menu.0.is_null() {
+        return None;
+    }
+    append_menu_item(menu.0, 1000, session.menu_label(), false);
+    unsafe {
+        AppendMenuW(menu.0, MF_SEPARATOR, 0, ptr::null());
+    }
+    append_menu_item(menu.0, 1001, "Ajustes…", false);
+    append_menu_item(menu.0, 1002, "Actualizar", false);
+    if !s.taskbar {
+        append_menu_item(menu.0, 1003, "Fijar encima de otras ventanas", s.pinned);
+        let hide_label = if s.hidden {
+            "Mostrar widget"
+        } else {
+            "Ocultar en la bandeja"
+        };
+        append_menu_item(menu.0, 1004, hide_label, false);
+    }
+    append_menu_item(menu.0, 1005, "Mostrar en la barra de tareas", s.taskbar);
+    unsafe {
+        AppendMenuW(menu.0, MF_SEPARATOR, 0, ptr::null());
+    }
+    append_menu_item(menu.0, 1006, "Cerrar", false);
+
+    unsafe {
+        SetForegroundWindow(owner);
+    }
+    let cmd = unsafe {
+        TrackPopupMenu(
+            menu.0,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
+            x,
+            y,
+            0,
+            owner,
+            ptr::null(),
+        )
+    } as u32;
+    unsafe {
+        PostMessageW(owner, WM_NULL, 0, 0);
+    }
+    (cmd != 0).then_some(cmd)
+}
+
 fn open_context_menu_at_cursor() {
     let h = hwnd();
     if h.is_null() {
@@ -1808,7 +1963,34 @@ fn open_context_menu_at_cursor() {
         GetCursorPos(&mut pt);
     }
     let s = app::settings();
-    if let Some(action) = tray::show_context_menu(h, &s, pt.x, pt.y) {
+    let session = WIDGET.with(|w| {
+        w.borrow().as_ref().and_then(|st| {
+            st.view
+                .as_ref()?
+                .providers
+                .iter()
+                .find(|p| p.name == "Claude")
+                .and_then(|p| p.action)
+        })
+    });
+    let action = if let Some(need) = session {
+        match show_context_menu_with_session(h, &s, need, pt.x, pt.y) {
+            Some(1000) => {
+                crate::request_reactivate();
+                return;
+            }
+            Some(1001) => Some(MenuAction::Settings),
+            Some(1002) => Some(MenuAction::Refresh),
+            Some(1003) => Some(MenuAction::TogglePin),
+            Some(1004) => Some(MenuAction::ToggleHide),
+            Some(1005) => Some(MenuAction::ToggleTaskbar),
+            Some(1006) => Some(MenuAction::Close),
+            _ => None,
+        }
+    } else {
+        tray::show_context_menu(h, &s, pt.x, pt.y)
+    };
+    if let Some(action) = action {
         match action {
             MenuAction::Settings => settings_ui::open(h),
             MenuAction::Refresh => crate::request_refresh(true),
@@ -1960,6 +2142,8 @@ unsafe extern "system" fn widget_wnd_proc(
                 Some(HitKind::Min) => app::change(|s| s.minimized = !s.minimized),
                 Some(HitKind::Hide) => toggle_hidden(),
                 Some(HitKind::Gear) => settings_ui::open(hwnd),
+                // Al hacer clic en la acción no se cierra ni se arrastra la tarjeta.
+                Some(HitKind::SessionAction(_)) => crate::request_reactivate(),
                 _ => {
                     if !app::settings().taskbar {
                         // Arrastre nativo por cualquier área vacía en modo flotante.
@@ -1969,6 +2153,30 @@ unsafe extern "system" fn widget_wnd_proc(
                 }
             }
             0
+        }
+        WM_SETCURSOR => {
+            if wparam == hwnd as usize && (lparam & 0xFFFF) as u32 == HTCLIENT {
+                let mut pt = POINT { x: 0, y: 0 };
+                let over_action = GetCursorPos(&mut pt) != 0
+                    && ScreenToClient(hwnd, &mut pt) != 0
+                    && WIDGET.with(|w| {
+                        w.borrow().as_ref().is_some_and(|st| {
+                            st.hits.iter().any(|h| {
+                                matches!(h.kind, HitKind::SessionAction(_))
+                                    && h.rect.contains(pt.x as f32, pt.y as f32)
+                            })
+                        })
+                    });
+                let cur = LoadCursorW(
+                    ptr::null_mut(),
+                    if over_action { IDC_HAND } else { IDC_ARROW },
+                );
+                if !cur.is_null() {
+                    SetCursor(cur);
+                    return 1;
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_RBUTTONUP => {
             open_context_menu_at_cursor();
@@ -2004,6 +2212,7 @@ unsafe extern "system" fn widget_wnd_proc(
                     }
                     HitKind::Hide => "Ocultar en la bandeja".to_string(),
                     HitKind::Gear => "Ajustes".to_string(),
+                    HitKind::SessionAction(act) => act.tooltip().to_string(),
                 });
                 if next_hint != st.last_hint {
                     st.last_hint = next_hint.clone();
@@ -2198,6 +2407,7 @@ mod tests {
                 },
                 note: note.map(|t| t.to_string()),
                 warn: true,
+                action: None,
                 hint: Some("u@example.com".to_string()),
             }],
             local: vec![
@@ -2267,5 +2477,94 @@ mod tests {
         let p = parse_mini_parts("Claude 59% · Gemini –");
         assert_eq!(p, vec![(Some(Logo::Claude), "59%"), (Some(Logo::Gemini), "–")]);
         assert_eq!(parse_mini_parts("Hoy 1.2M"), vec![(None, "Hoy 1.2M")]);
+    }
+
+    #[test]
+    fn session_action_fits_inline_or_wraps_without_clipping() {
+        let _tok = Token::start().unwrap();
+        let s = Settings::default();
+        let look = Look::from(&s);
+        let fonts = Fonts::build(&s.font, s.font_size, 1.0);
+        let mut scratch = Bitmap::new(1, 1);
+        let mc = scratch.canvas();
+
+        // Tarjeta ancha con filas: la acción queda en la misma línea tras la nota, sin salirse del ancho.
+        let wide_view = View {
+            providers: vec![Provider {
+                name: "Claude".to_string(),
+                today: Some("hoy 10M".to_string()),
+                rows: vec![Row {
+                    label: "5 horas".to_string(),
+                    short: "5h",
+                    pct: Some(59.0),
+                    level: Level::Ok,
+                    right: "0h 26m".to_string(),
+                    left: "quedan ~8.6M".to_string(),
+                    at: "jue 02:33".to_string(),
+                    hint: String::new(),
+                }],
+                note: Some("de hace 12 min · la sesión de Claude venció".to_string()),
+                warn: true,
+                action: Some(NeedsSession::Renew),
+                hint: None,
+            }],
+            local: Vec::new(),
+            context: None,
+            footer: "act. 12:00".to_string(),
+            mini: "Claude 59%".to_string(),
+            mini_pct: String::new(),
+            mini_level: Level::Ok,
+            tray: "Claude 59%".to_string(),
+            strip: Vec::new(),
+        };
+        let mut hits = Vec::new();
+        let (w_wide, h_wide) =
+            layout_and_draw(None, &mc, Some(&wide_view), &s, &look, &fonts, 1.0, false, &mut hits);
+        let act_wide = hits
+            .iter()
+            .find(|h| matches!(h.kind, HitKind::SessionAction(NeedsSession::Renew)))
+            .expect("debe registrar HitKind::SessionAction");
+        assert!(act_wide.rect.x > 12.0, "debe ir a la derecha de la nota cuando cabe");
+        assert!(act_wide.rect.right() <= w_wide as f32 - 12.0 + 0.5);
+        assert!(act_wide.rect.bottom() <= h_wide as f32);
+
+        // Tarjeta angosta sin filas: la acción baja a su propia línea corta sin recortarse.
+        let narrow_view = View {
+            providers: vec![Provider {
+                name: "Claude".to_string(),
+                today: Some("hoy 10M".to_string()),
+                rows: Vec::new(),
+                note: Some("Sin datos del plan: no hay sesión de Claude en este equipo.".to_string()),
+                warn: true,
+                action: Some(NeedsSession::Login),
+                hint: None,
+            }],
+            local: Vec::new(),
+            context: None,
+            footer: "act. 12:00".to_string(),
+            mini: "Hoy 10M".to_string(),
+            mini_pct: String::new(),
+            mini_level: Level::None,
+            tray: "Hoy 10M".to_string(),
+            strip: Vec::new(),
+        };
+        let (w_nar, h_nar) = layout_and_draw(
+            None,
+            &mc,
+            Some(&narrow_view),
+            &s,
+            &look,
+            &fonts,
+            1.0,
+            false,
+            &mut hits,
+        );
+        let act_nar = hits
+            .iter()
+            .find(|h| matches!(h.kind, HitKind::SessionAction(NeedsSession::Login)))
+            .expect("debe registrar HitKind::SessionAction(Login)");
+        assert!((act_nar.rect.x - 12.0).abs() < 0.5, "debe bajar a su propia línea");
+        assert!(act_nar.rect.right() <= w_nar as f32 - 12.0 + 0.5);
+        assert!(act_nar.rect.bottom() <= h_nar as f32);
     }
 }

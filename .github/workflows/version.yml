@@ -1,0 +1,38 @@
+# Al subir una etiqueta vX.Y.Z: prueba, compila y publica el zip instalable en Releases.
+name: Publicar versión
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  publicar:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Comprobar que la etiqueta coincide con Cargo.toml
+        run: |
+          $v = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          if ("v$v" -ne $env:GITHUB_REF_NAME) { throw "Etiqueta $env:GITHUB_REF_NAME, Cargo.toml $v" }
+
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+
+      - name: Armar el zip
+        run: |
+          New-Item -ItemType Directory AIQuotaBar | Out-Null
+          Copy-Item target\release\AIQuotaBar.exe, instalar.cmd, instalar.ps1 AIQuotaBar
+          Compress-Archive AIQuotaBar AIQuotaBar.zip
+          $h = (Get-FileHash AIQuotaBar.zip -Algorithm SHA256).Hash.ToLower()
+          "$h  AIQuotaBar.zip" | Set-Content AIQuotaBar.zip.sha256 -Encoding ascii
+
+      - name: Publicar
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME AIQuotaBar.zip AIQuotaBar.zip.sha256 --repo $env:GITHUB_REPOSITORY --verify-tag --title "AI Quota Bar $env:GITHUB_REF_NAME" --generate-notes

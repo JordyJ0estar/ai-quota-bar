@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::claude::Claude;
 use crate::config::{Consent, Paths};
 use crate::gemini::{Gemini, GeminiBucket};
-use crate::plan::{Plan, PlanWindow};
+use crate::plan::{NeedsSession, Plan, PlanWindow};
 use crate::util::{fmt_tokens, now_ms, parse_iso_ms, sum_tokens, LocalTz, Rec};
 
 const FIVE_H_MS: i64 = 5 * 3_600_000;
@@ -46,6 +46,7 @@ pub struct Provider {
     pub rows: Vec<Row>,
     pub note: Option<String>,
     pub warn: bool,
+    pub action: Option<NeedsSession>,
     pub hint: Option<String>,
 }
 
@@ -593,9 +594,11 @@ fn build_from_state(
     let mut claude_rows = Vec::new();
     let mut claude_note = None;
     let mut claude_warn = false;
+    let mut claude_action = None;
     let mut email: Option<String> = None;
 
     if show.claude && consent.plan {
+        claude_action = plan.needs_session();
         match plan.usage() {
             None => {
                 claude_note = Some(format!(
@@ -671,6 +674,7 @@ fn build_from_state(
             rows: claude_rows,
             note: claude_note,
             warn: claude_warn,
+            action: claude_action,
             hint: email,
         });
     }
@@ -684,6 +688,7 @@ fn build_from_state(
             rows: Vec::new(),
             note: Some("Gemini necesita permiso: Ajustes › Permisos".to_string()),
             warn: true,
+            action: None,
             hint: None,
         });
         strip.push(empty_gemini_strip());
@@ -781,6 +786,7 @@ fn build_from_state(
             rows: gemini_rows,
             note: gemini_note,
             warn: gemini_warn,
+            action: None,
             hint: None,
         });
 
@@ -791,6 +797,7 @@ fn build_from_state(
                 rows: tp_rows,
                 note: None,
                 warn: false,
+                action: None,
                 hint: None,
             });
         }
@@ -915,6 +922,7 @@ mod tests {
             }],
             note: None,
             warn: false,
+            action: None,
             hint: None,
         };
         let s = |n: &str| Strip { name: n.to_string(), time: String::new(), cells: Vec::new() };

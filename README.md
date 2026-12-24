@@ -14,8 +14,13 @@ Escrito en Rust. Es un MVP: parte del widget en C# [`tokens-claude-code`](https:
 
 Requiere Windows 10 u 11. No pide permisos de administrador.
 
-- **Con el programa ya compilado:** deja `AIQuotaBar.exe`, `instalar.cmd` e `instalar.ps1` en la misma carpeta y abre `instalar.cmd`.
-- **Desde el código:** con [Rust](https://rustup.rs) instalado, abre `instalar.cmd` en la carpeta del repositorio.
+1. Descarga [AIQuotaBar.zip](https://github.com/JordyJ0estar/ai-quota-bar/releases/latest/download/AIQuotaBar.zip), la última versión.
+2. Clic derecho en el zip › «Extraer todo».
+3. Abre `instalar.cmd` y responde las preguntas.
+
+El programa no está firmado, así que Windows puede mostrar un aviso al abrirlo: «Más información» › «Ejecutar de todas formas».
+
+Para actualizar, repite los pasos con el zip nuevo: se conservan tus ajustes y permisos. La versión instalada aparece en Ajustes, abajo a la izquierda.
 
 Para quitarlo: «Desinstalar AI Quota Bar» en el menú Inicio.
 
@@ -40,3 +45,16 @@ cargo test
 ```
 
 `AIQuotaBar.exe --bench salida.txt --demo` mide tiempos y memoria, y guarda capturas con datos de ejemplo.
+
+Para instalar desde el código, con [Rust](https://rustup.rs), abre `instalar.cmd` en la carpeta del repositorio.
+
+Para publicar una versión: cambia `version` en `Cargo.toml`, compila para actualizar `Cargo.lock`, guarda el cambio y sube la etiqueta. GitHub la prueba, la compila y la publica en Releases.
+
+```powershell
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+## Créditos
+
+Hecho por [JordyJ0estar](https://github.com/JordyJ0estar). Parte del widget en C#, donde GonzaloCaroK hizo el modo barra de tareas en el que se basa la tira.

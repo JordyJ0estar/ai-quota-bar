@@ -328,7 +328,7 @@ pub fn detected(paths: &Paths) -> bool {
         || paths.gemini_dirs.iter().any(|d| d.exists())
 }
 
-fn find_agy() -> Option<PathBuf> {
+pub fn find_agy() -> Option<PathBuf> {
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
             let cand = dir.join("agy.exe");
