@@ -1,0 +1,741 @@
+// Modelo de vista unificado (Claude + Gemini + Antigravity 3P) y comando --dump (puerto de Model en TokensWidget.cs).
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::io;
+use std::path::Path;
+
+use serde_json::Value;
+
+use crate::claude::Claude;
+use crate::config::{Consent, Paths};
+use crate::gemini::{Gemini, GeminiBucket};
+use crate::plan::{Plan, PlanWindow};
+use crate::util::{fmt_tokens, now_ms, parse_iso_ms, sum_tokens, LocalTz, Rec};
+
+const FIVE_H_MS: i64 = 5 * 3_600_000;
+const SEVEN_D_MS: i64 = 7 * 86_400_000;
+const DAY_MS: i64 = 86_400_000;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Level {
+    None,
+    Ok,
+    Warn,
+    Bad,
+}
+
+#[derive(Clone, Debug)]
+pub struct Row {
+    pub label: String,
+    pub pct: Option<f64>,
+    pub level: Level,
+    pub right: String,
+    pub hint: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Provider {
+    pub name: String,
+    pub today: Option<String>,
+    pub rows: Vec<Row>,
+    pub note: Option<String>,
+    pub warn: bool,
+    pub hint: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct LocalRow {
+    pub label: String,
+    pub total: String,
+    pub avg: String,
+    pub pct: String,
+    pub level: Level,
+    pub output: String,
+    pub avg_output: String,
+    pub hint: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Strip {
+    pub name: String,
+    pub cells: Vec<(String, String, Level)>,
+}
+
+#[derive(Clone, Debug)]
+pub struct View {
+    pub providers: Vec<Provider>,
+    pub local: Vec<LocalRow>,
+    pub context: Option<String>,
+    pub footer: String,
+    pub mini: String,
+    pub mini_pct: String,
+    pub mini_level: Level,
+    pub tray: String,
+    pub strip: Vec<Strip>,
+}
+
+fn limit_level(pct: f64) -> Level {
+    if pct < 60.0 {
+        Level::Ok
+    } else if pct < 85.0 {
+        Level::Warn
+    } else {
+        Level::Bad
+    }
+}
+
+fn local_level(pct: f64) -> Level {
+    if pct < 80.0 {
+        Level::Ok
+    } else if pct <= 100.0 {
+        Level::Warn
+    } else {
+        Level::Bad
+    }
+}
+
+fn add_to_map(m: &mut HashMap<String, [i64; 4]>, k: String, u: &[i64; 4]) {
+    let entry = m.entry(k).or_insert([0; 4]);
+    for i in 0..4 {
+        entry[i] += u[i];
+    }
+}
+
+fn add_to_btree(m: &mut BTreeMap<String, [i64; 4]>, k: String, u: &[i64; 4]) {
+    let entry = m.entry(k).or_insert([0; 4]);
+    for i in 0..4 {
+        entry[i] += u[i];
+    }
+}
+
+/// Promedio de periodos cerrados: el periodo en curso queda fuera y se exigen al menos 3 cerrados.
+fn avg_closed(m: &HashMap<String, [i64; 4]>, current: &str) -> Option<[f64; 4]> {
+    let mut sum = [0.0f64; 4];
+    let mut count = 0usize;
+    for (k, v) in m {
+        if k == current {
+            continue;
+        }
+        for i in 0..4 {
+            sum[i] += v[i] as f64;
+        }
+        count += 1;
+    }
+    if count < 3 {
+        return None;
+    }
+    let c = count as f64;
+    Some([sum[0] / c, sum[1] / c, sum[2] / c, sum[3] / c])
+}
+
+/// Avanza una ventana vencida: semanal en ciclos fijos de 7 d; 5 h encadenadas desde el primer mensaje tras cada reinicio.
+fn advance_window(
+    recs: &[Rec],
+    reset_at: Option<i64>,
+    dur_ms: i64,
+    fixed_cycle: bool,
+    now: i64,
+) -> (i64, bool, bool) {
+    let mut reset = match reset_at {
+        Some(r) => r,
+        None => return (now, false, false),
+    };
+    let estimated = reset <= now;
+    let mut idle = false;
+    if estimated {
+        if fixed_cycle {
+            let steps = (now - reset) / dur_ms + 1;
+            reset += steps * dur_ms;
+        } else {
+            while reset <= now {
+                let pos = recs.partition_point(|r| r.t < reset);
+                match recs.get(pos) {
+                    Some(r) if r.t <= now => reset = r.t + dur_ms,
+                    _ => {
+                        idle = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    (reset, estimated, idle)
+}
+
+fn sum_in_range(recs: &[Rec], from: i64, to: i64) -> i64 {
+    let start = recs.partition_point(|r| r.t < from);
+    let end = recs.partition_point(|r| r.t <= to);
+    recs[start..end].iter().map(|r| sum_tokens(&r.u)).sum()
+}
+
+fn format_reset_right(left_ms: i64, estimated: bool, idle: bool) -> String {
+    if idle {
+        return "sin uso".to_string();
+    }
+    let left = left_ms.max(0);
+    let tilde = if estimated { "~" } else { "" };
+    if left < DAY_MS {
+        let mins = left / 60_000;
+        format!("en {}{}h {:02}m", tilde, mins / 60, mins % 60)
+    } else {
+        let days = ((left as f64) / (DAY_MS as f64)).round().max(1.0) as i64;
+        format!("en {}{} d", tilde, days)
+    }
+}
+
+fn build_local_rows(
+    sessions: &HashMap<String, [i64; 4]>,
+    days: &HashMap<String, [i64; 4]>,
+    weeks: &HashMap<String, [i64; 4]>,
+    sid: &str,
+    today: &str,
+    week: &str,
+) -> Vec<LocalRow> {
+    let periods = [
+        ("Sesión", sessions, sid),
+        ("Hoy", days, today),
+        ("Semana", weeks, week),
+    ];
+    let mut out = Vec::with_capacity(3);
+    for (label, map, cur_key) in periods {
+        let cur = map.get(cur_key).copied().unwrap_or([0; 4]);
+        let cur_total = sum_tokens(&cur);
+        let avg = avg_closed(map, cur_key);
+        let avg_total = avg.map(|a| a[0] + a[1] + a[2] + a[3]);
+        let (pct_str, level) = match avg_total {
+            Some(at) if at > 0.0 => {
+                let p = (100.0 * cur_total as f64 / at).round();
+                let s = if p > 999.0 {
+                    ">999%".to_string()
+                } else {
+                    format!("{}%", p as i64)
+                };
+                (s, local_level(p))
+            }
+            _ => ("-".to_string(), Level::None),
+        };
+        let avg_str = avg_total.map(fmt_tokens).unwrap_or_else(|| "-".to_string());
+        let avg_out_str = avg.map(|a| fmt_tokens(a[1])).unwrap_or_else(|| "-".to_string());
+        let out_str = fmt_tokens(cur[1] as f64);
+        let hint = format!("Output {} · prom {}", out_str, avg_out_str);
+        out.push(LocalRow {
+            label: label.to_string(),
+            total: fmt_tokens(cur_total as f64),
+            avg: avg_str,
+            pct: pct_str,
+            level,
+            output: out_str,
+            avg_output: avg_out_str,
+            hint,
+        });
+    }
+    out
+}
+
+fn read_claude_account_email(paths: &Paths) -> Option<String> {
+    let text = fs::read_to_string(&paths.claude_json).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    v.get("oauthAccount")?
+        .get("emailAddress")?
+        .as_str()
+        .map(|s| s.to_string())
+}
+
+fn build_claude_row(
+    label: &str,
+    win: &PlanWindow,
+    dur_ms: i64,
+    fixed_cycle: bool,
+    recs: &[Rec],
+    now: i64,
+    tz: &LocalTz,
+) -> Option<Row> {
+    let pct = win.utilization?;
+    if !pct.is_finite() {
+        return None;
+    }
+    let reset_parsed = win.resets_at.as_deref().and_then(parse_iso_ms);
+    let (reset, estimated, idle) = advance_window(recs, reset_parsed, dur_ms, fixed_cycle, now);
+    let used = if idle {
+        0
+    } else {
+        sum_in_range(recs, reset - dur_ms, now)
+    };
+    let right = format_reset_right(reset - now, estimated, idle);
+    let est_prefix = if estimated {
+        "reinicio estimado con tus registros · "
+    } else {
+        ""
+    };
+    let quedan = if pct > 0.0 && used > 0 {
+        format!("~{}", fmt_tokens(used as f64 * (100.0 - pct) / pct))
+    } else {
+        "-".to_string()
+    };
+    let hint = format!(
+        "{}Reinicia {} · usados en este PC {} · quedan {}",
+        est_prefix,
+        tz.utc_ms_to_local(reset).ddd_hhmm(),
+        fmt_tokens(used as f64),
+        quedan
+    );
+    Some(Row {
+        label: label.to_string(),
+        pct: Some(pct),
+        level: limit_level(pct),
+        right,
+        hint,
+    })
+}
+
+fn build_gemini_row(
+    label: &str,
+    bucket: &GeminiBucket,
+    dur_ms: i64,
+    recs: Option<&[Rec]>,
+    now: i64,
+    tz: &LocalTz,
+) -> Row {
+    let eff = bucket.effective(now);
+    let pct = eff.used_pct;
+    let level = limit_level(pct);
+    let (right, hint) = match eff.reset_at {
+        Some(r) => {
+            let right = format_reset_right(r - now, false, false);
+            let reset_str = tz.utc_ms_to_local(r).ddd_hhmm();
+            let hint = match recs {
+                Some(list) => {
+                    let used = sum_in_range(list, r - dur_ms, now);
+                    let quedan = if pct > 0.0 && used > 0 {
+                        format!(" · quedan ~{}", fmt_tokens(used as f64 * (100.0 - pct) / pct))
+                    } else {
+                        String::new()
+                    };
+                    format!(
+                        "Reinicia {} · usados en este PC {}{}",
+                        reset_str,
+                        fmt_tokens(used as f64),
+                        quedan
+                    )
+                }
+                None => format!("Reinicia {}", reset_str),
+            };
+            (right, hint)
+        }
+        None => ("sin uso".to_string(), "Sin uso en la ventana".to_string()),
+    };
+    Row {
+        label: label.to_string(),
+        pct: Some(pct),
+        level,
+        right,
+        hint,
+    }
+}
+
+/// Arma la vista completa del widget a partir de los estados de Claude, Plan y Gemini.
+pub fn build(
+    paths: &Paths,
+    claude: &mut Claude,
+    plan: &mut Plan,
+    gemini: &mut Gemini,
+    consent: &Consent,
+    fresh: bool,
+) -> View {
+    let now = now_ms();
+    let tz = LocalTz::current();
+    let local_now = tz.utc_ms_to_local(now);
+    let today_key = local_now.day_key();
+    let week_key = local_now.week_key();
+
+    let recs = claude.load_records();
+    let sid = recs
+        .last()
+        .and_then(|r| r.s.as_deref())
+        .unwrap_or("");
+
+    let mut days = HashMap::new();
+    let mut weeks = HashMap::new();
+    let mut sessions = HashMap::new();
+    for r in &recs {
+        let local = tz.utc_ms_to_local(r.t);
+        add_to_map(&mut days, local.day_key(), &r.u);
+        add_to_map(&mut weeks, local.week_key(), &r.u);
+        add_to_map(&mut sessions, r.s.clone().unwrap_or_default(), &r.u);
+    }
+
+    let local_rows = build_local_rows(&sessions, &days, &weeks, sid, &today_key, &week_key);
+    let claude_today_total = days.get(&today_key).map(sum_tokens).unwrap_or(0);
+
+    // Contexto de la última respuesta de la sesión actual (input + caché).
+    let context = recs
+        .iter()
+        .rev()
+        .find(|r| r.s.as_deref().unwrap_or("") == sid)
+        .map(|r| {
+            let ctx = r.u[0].saturating_add(r.u[2]).saturating_add(r.u[3]);
+            format!("Contexto {}", fmt_tokens(ctx as f64))
+        });
+
+    let mut providers = Vec::new();
+    let mut strip = Vec::new();
+    let mut mini_parts: Vec<(String, Level)> = Vec::new();
+
+    // --- Proveedor Claude ---
+    let mut claude_rows = Vec::new();
+    let mut claude_note = None;
+    let mut claude_warn = false;
+    let mut email: Option<String> = None;
+
+    if consent.plan {
+        plan.fetch(fresh);
+        match plan.usage() {
+            None => {
+                claude_note = Some(format!(
+                    "Sin datos del plan: {}.",
+                    plan.error().unwrap_or("todavía no se consulta")
+                ));
+                claude_warn = true;
+            }
+            Some(u) => {
+                let age = plan.age_minutes(now);
+                if let Some(err) = plan.error() {
+                    claude_note = Some(format!("de hace {} min · {}", age, err));
+                    claude_warn = true;
+                } else if age >= 4 {
+                    claude_note = Some(format!("act. hace {} min", age));
+                }
+                if consent.account {
+                    email = plan.email().map(|s| s.to_string());
+                }
+                if let Some(ref w) = u.five_hour {
+                    if let Some(row) =
+                        build_claude_row("5 horas", w, FIVE_H_MS, false, &recs, now, &tz)
+                    {
+                        claude_rows.push(row);
+                    }
+                }
+                if let Some(ref w) = u.seven_day {
+                    if let Some(row) =
+                        build_claude_row("Semana", w, SEVEN_D_MS, true, &recs, now, &tz)
+                    {
+                        claude_rows.push(row);
+                    }
+                }
+            }
+        }
+    }
+    if consent.account && email.is_none() {
+        email = read_claude_account_email(paths);
+    }
+
+    if !claude_rows.is_empty() {
+        let mut cells = Vec::new();
+        for (row, short) in claude_rows.iter().zip(["5h", "Sem"]) {
+            let pct_s = format!("{}%", row.pct.unwrap_or(0.0).round() as i64);
+            cells.push((short.to_string(), pct_s, row.level));
+        }
+        strip.push(Strip {
+            name: "Claude".to_string(),
+            cells,
+        });
+        if let Some(r5) = claude_rows.first() {
+            mini_parts.push((
+                format!("Claude {}%", r5.pct.unwrap_or(0.0).round() as i64),
+                r5.level,
+            ));
+        }
+    } else {
+        strip.push(Strip {
+            name: "Claude".to_string(),
+            cells: vec![
+                (
+                    "Hoy".to_string(),
+                    local_rows[1].total.clone(),
+                    local_rows[1].level,
+                ),
+                (
+                    "Sem".to_string(),
+                    local_rows[2].total.clone(),
+                    local_rows[2].level,
+                ),
+            ],
+        });
+    }
+
+    providers.push(Provider {
+        name: "Claude".to_string(),
+        today: Some(format!("hoy {}", fmt_tokens(claude_today_total as f64))),
+        rows: claude_rows,
+        note: claude_note,
+        warn: claude_warn,
+        hint: email,
+    });
+
+    // --- Proveedores Gemini y Claude y GPT (Antigravity) ---
+    if consent.gemini {
+        gemini.fetch_limits(fresh);
+        let gemini_recs = gemini.load_tokens(false, now);
+        let gemini_today = gemini_recs.as_ref().map(|list| {
+            let mut sum = 0i64;
+            for r in list {
+                if tz.utc_ms_to_local(r.t).day_key() == today_key {
+                    sum += sum_tokens(&r.u);
+                }
+            }
+            format!("hoy {}", fmt_tokens(sum as f64))
+        });
+
+        let mut gemini_rows = Vec::new();
+        let mut gemini_note = None;
+        let mut gemini_warn = false;
+        let mut tp_rows = Vec::new();
+
+        match gemini.limits() {
+            None => {
+                gemini_note = Some(format!(
+                    "Sin datos de Gemini: {}.",
+                    gemini.error().unwrap_or("todavía no se consulta")
+                ));
+                gemini_warn = true;
+            }
+            Some(lim) => {
+                let age = gemini.age_minutes(now);
+                if let Some(err) = gemini.error() {
+                    gemini_note = Some(format!("de hace {} min · {}", age, err));
+                    gemini_warn = true;
+                } else if age >= 6 {
+                    gemini_note = Some(format!("act. hace {} min", age));
+                }
+
+                if let Some(ref b) = lim.gemini_5h {
+                    gemini_rows.push(build_gemini_row(
+                        "5 horas",
+                        b,
+                        FIVE_H_MS,
+                        gemini_recs.as_deref(),
+                        now,
+                        &tz,
+                    ));
+                }
+                if let Some(ref b) = lim.gemini_weekly {
+                    gemini_rows.push(build_gemini_row(
+                        "Semana",
+                        b,
+                        SEVEN_D_MS,
+                        gemini_recs.as_deref(),
+                        now,
+                        &tz,
+                    ));
+                }
+
+                let tp_5h = lim.third_party_5h.as_ref().map(|b| b.effective(now));
+                let tp_wk = lim.third_party_weekly.as_ref().map(|b| b.effective(now));
+                let show_tp = tp_5h.as_ref().is_some_and(|b| b.used_pct >= 0.5)
+                    || tp_wk.as_ref().is_some_and(|b| b.used_pct >= 0.5);
+                if show_tp {
+                    if let Some(ref b) = tp_5h {
+                        tp_rows.push(build_gemini_row("5 horas", b, FIVE_H_MS, None, now, &tz));
+                    }
+                    if let Some(ref b) = tp_wk {
+                        tp_rows.push(build_gemini_row("Semana", b, SEVEN_D_MS, None, now, &tz));
+                    }
+                }
+            }
+        }
+
+        if !gemini_rows.is_empty() {
+            let mut cells = Vec::new();
+            for (row, short) in gemini_rows.iter().zip(["5h", "Sem"]) {
+                let pct_s = format!("{}%", row.pct.unwrap_or(0.0).round() as i64);
+                cells.push((short.to_string(), pct_s, row.level));
+            }
+            strip.push(Strip {
+                name: "Gemini".to_string(),
+                cells,
+            });
+            if let Some(r5) = gemini_rows.first() {
+                mini_parts.push((
+                    format!("Gemini {}%", r5.pct.unwrap_or(0.0).round() as i64),
+                    r5.level,
+                ));
+            }
+        }
+
+        providers.push(Provider {
+            name: "Gemini".to_string(),
+            today: gemini_today,
+            rows: gemini_rows,
+            note: gemini_note,
+            warn: gemini_warn,
+            hint: None,
+        });
+
+        if !tp_rows.is_empty() {
+            providers.push(Provider {
+                name: "Claude y GPT (Antigravity)".to_string(),
+                today: None,
+                rows: tp_rows,
+                note: None,
+                warn: false,
+                hint: None,
+            });
+        }
+    }
+
+    let footer = format!("act. {:02}:{:02}", local_now.hour, local_now.minute);
+
+    let (mini, mini_pct, mini_level, tray) = if !mini_parts.is_empty() {
+        let text = mini_parts
+            .iter()
+            .map(|(s, _)| s.as_str())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let worst = mini_parts
+            .iter()
+            .map(|(_, l)| *l)
+            .max()
+            .unwrap_or(Level::None);
+        (text.clone(), String::new(), worst, text)
+    } else {
+        let m = format!("Hoy {}", local_rows[1].total);
+        let t = if local_rows[1].pct == "-" {
+            m.clone()
+        } else {
+            format!("Hoy {} · {} vs prom", local_rows[1].total, local_rows[1].pct)
+        };
+        (m, local_rows[1].pct.clone(), local_rows[1].level, t)
+    };
+
+    View {
+        providers,
+        local: local_rows,
+        context,
+        footer,
+        mini,
+        mini_pct,
+        mini_level,
+        tray,
+        strip,
+    }
+}
+
+/// Validación (--dump archivo): mismo formato que C# para Claude, más líneas de Gemini si tiene permiso.
+pub fn dump(
+    claude: &mut Claude,
+    gemini: &mut Gemini,
+    consent: &Consent,
+    out_file: &Path,
+) -> io::Result<()> {
+    let tz = LocalTz::current();
+    let recs = claude.load_records();
+
+    let mut days: BTreeMap<String, [i64; 4]> = BTreeMap::new();
+    let mut weeks: BTreeMap<String, [i64; 4]> = BTreeMap::new();
+    for r in &recs {
+        let local = tz.utc_ms_to_local(r.t);
+        add_to_btree(&mut days, local.day_key(), &r.u);
+        add_to_btree(&mut weeks, local.week_key(), &r.u);
+    }
+
+    let mut out = String::new();
+    out.push_str(&format!("respuestas={}\n", recs.len()));
+    for (k, v) in &days {
+        out.push_str(&format!("dia {} {} {} {} {}\n", k, v[0], v[1], v[2], v[3]));
+    }
+    for (k, v) in &weeks {
+        out.push_str(&format!(
+            "semana {} {} {} {} {}\n",
+            k, v[0], v[1], v[2], v[3]
+        ));
+    }
+    if let Some(last) = recs.last() {
+        let ctx = last.u[0].saturating_add(last.u[2]).saturating_add(last.u[3]);
+        out.push_str(&format!(
+            "contexto {} {}\n",
+            last.s.as_deref().unwrap_or(""),
+            ctx
+        ));
+    }
+
+    if consent.gemini {
+        let g_recs = gemini.load_tokens(true, now_ms()).unwrap_or_default();
+        let mut g_days: BTreeMap<String, [i64; 4]> = BTreeMap::new();
+        for r in &g_recs {
+            let local = tz.utc_ms_to_local(r.t);
+            add_to_btree(&mut g_days, local.day_key(), &r.u);
+        }
+        out.push_str(&format!("gemini respuestas={}\n", g_recs.len()));
+        for (k, v) in &g_days {
+            out.push_str(&format!("gemini-dia {} {} {} 0 {}\n", k, v[0], v[1], v[3]));
+        }
+    }
+
+    if let Some(parent) = out_file.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    fs::write(out_file, out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn averages_require_at_least_three_closed_periods() {
+        let mut days = HashMap::new();
+        days.insert("2026-12-20".to_string(), [100, 0, 0, 0]);
+        days.insert("2026-12-21".to_string(), [200, 0, 0, 0]);
+        days.insert("2026-12-24".to_string(), [300, 0, 0, 0]); // hoy (en curso)
+        // Solo 2 periodos cerrados -> None y '-'
+        assert!(avg_closed(&days, "2026-12-24").is_none());
+        let rows = build_local_rows(&HashMap::new(), &days, &HashMap::new(), "", "2026-12-24", "");
+        assert_eq!(rows[1].pct, "-");
+        assert_eq!(rows[1].level, Level::None);
+
+        // Con 3 periodos cerrados ya calcula porcentaje (media = 200, hoy = 300 -> 150%, Bad)
+        days.insert("2026-12-22".to_string(), [300, 0, 0, 0]);
+        let rows = build_local_rows(&HashMap::new(), &days, &HashMap::new(), "", "2026-12-24", "");
+        assert_eq!(rows[1].pct, "150%");
+        assert_eq!(rows[1].level, Level::Bad);
+
+        // Sobre 999 muestra ">999%"
+        days.insert("2026-12-24".to_string(), [500_000, 0, 0, 0]);
+        let rows = build_local_rows(&HashMap::new(), &days, &HashMap::new(), "", "2026-12-24", "");
+        assert_eq!(rows[1].pct, ">999%");
+    }
+
+    #[test]
+    fn chained_five_hour_window() {
+        let t0 = 1_700_000_000_000i64;
+        let recs = vec![
+            Rec { t: t0 + 1_000_000, s: None, k: None, u: [10, 0, 0, 0] },
+            // Segunda ventana empieza 1 h después del fin de la primera (t0 + 1_000_000 + 5h + 1h)
+            Rec { t: t0 + 1_000_000 + FIVE_H_MS + 3_600_000, s: None, k: None, u: [20, 0, 0, 0] },
+        ];
+        // Ahora estamos 2 h dentro de la segunda ventana
+        let now = recs[1].t + 2 * 3_600_000;
+        let (reset, est, idle) = advance_window(&recs, Some(t0), FIVE_H_MS, false, now);
+        assert!(est);
+        assert!(!idle);
+        assert_eq!(reset, recs[1].t + FIVE_H_MS);
+
+        // Si ya pasó el fin de la segunda ventana sin más mensajes -> idle ("sin uso")
+        let later = reset + 60_000;
+        let (_, est2, idle2) = advance_window(&recs, Some(t0), FIVE_H_MS, false, later);
+        assert!(est2);
+        assert!(idle2);
+    }
+
+    // Datos reales de este equipo (red y agy incluidos): cargo test --release vista_real -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn vista_real() {
+        let paths = Paths::resolve();
+        let consent = Consent::load(&paths);
+        let (mut c, mut p, mut g) = (Claude::new(&paths), Plan::new(&paths), Gemini::new(&paths));
+        println!("{:#?}", build(&paths, &mut c, &mut p, &mut g, &consent, false));
+    }
+}

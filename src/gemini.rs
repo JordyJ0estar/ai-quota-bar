@@ -1,0 +1,750 @@
+// Límites de Gemini vía `agy usage --json` y contadores locales desde las bases SQLite de Antigravity.
+use std::collections::{HashMap, HashSet};
+use std::ffi::{c_char, c_int, c_void, CString};
+use std::fs;
+use std::io::Read;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use crate::config::Paths;
+use crate::util::{now_ms, parse_iso_ms, write_atomic, Rec};
+
+const EVERY_MS: i64 = 5 * 60_000;
+const FAIL_WAIT_MS: i64 = 10 * 60_000;
+const FRESH_COOLDOWN_MS: i64 = 30_000;
+const AGY_TIMEOUT: Duration = Duration::from_secs(20);
+const MAX_AGY_STDOUT: usize = 2 * 1024 * 1024;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const RECENT_DAYS_MS: i64 = 8 * 86_400_000;
+
+const SQLITE_OK: c_int = 0;
+const SQLITE_ROW: c_int = 100;
+const SQLITE_OPEN_READONLY: c_int = 0x0000_0001;
+
+#[link(name = "winsqlite3", kind = "raw-dylib")]
+extern "C" {
+    fn sqlite3_open_v2(
+        filename: *const c_char,
+        pp_db: *mut *mut c_void,
+        flags: c_int,
+        z_vfs: *const c_char,
+    ) -> c_int;
+    fn sqlite3_busy_timeout(db: *mut c_void, ms: c_int) -> c_int;
+    fn sqlite3_prepare_v2(
+        db: *mut c_void,
+        z_sql: *const c_char,
+        n_byte: c_int,
+        pp_stmt: *mut *mut c_void,
+        pz_tail: *mut *const c_char,
+    ) -> c_int;
+    fn sqlite3_step(stmt: *mut c_void) -> c_int;
+    fn sqlite3_column_int64(stmt: *mut c_void, i_col: c_int) -> i64;
+    fn sqlite3_column_blob(stmt: *mut c_void, i_col: c_int) -> *const u8;
+    fn sqlite3_column_bytes(stmt: *mut c_void, i_col: c_int) -> c_int;
+    fn sqlite3_finalize(stmt: *mut c_void) -> c_int;
+    fn sqlite3_close_v2(db: *mut c_void) -> c_int;
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GeminiBucket {
+    pub used_pct: f64,
+    pub reset_at: Option<i64>,
+}
+
+impl GeminiBucket {
+    /// Si el reinicio cacheado ya pasó, la ventana cuenta como 0 % usada y sin hora de reinicio.
+    pub fn effective(&self, now: i64) -> Self {
+        if self.reset_at.is_some_and(|r| r <= now) {
+            Self {
+                used_pct: 0.0,
+                reset_at: None,
+            }
+        } else {
+            self.clone()
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct GeminiLimits {
+    pub gemini_5h: Option<GeminiBucket>,
+    pub gemini_weekly: Option<GeminiBucket>,
+    pub third_party_5h: Option<GeminiBucket>,
+    pub third_party_weekly: Option<GeminiBucket>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct GeminiCache {
+    #[serde(default)]
+    at: i64,
+    #[serde(default)]
+    limits: Option<GeminiLimits>,
+    #[serde(default, rename = "nextAt")]
+    next_at: i64,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DbStamp {
+    db_size: u64,
+    db_mtime_ms: i64,
+    wal_size: u64,
+    wal_mtime_ms: i64,
+}
+
+impl DbStamp {
+    fn latest_mtime_ms(&self) -> i64 {
+        self.db_mtime_ms.max(self.wal_mtime_ms)
+    }
+}
+
+struct DbEntry {
+    stamp: DbStamp,
+    recs: Vec<Rec>,
+}
+
+pub struct Gemini {
+    cache_file: PathBuf,
+    db_dirs: Vec<PathBuf>,
+    fetched_at: i64,
+    next_at: i64,
+    last_try: i64,
+    limits: Option<GeminiLimits>,
+    error: Option<String>,
+    loaded: bool,
+    db_cache: HashMap<PathBuf, DbEntry>,
+}
+
+impl Gemini {
+    pub fn new(paths: &Paths) -> Self {
+        Self {
+            cache_file: paths.file("gemini-cache.json"),
+            db_dirs: paths.gemini_dirs.clone(),
+            fetched_at: 0,
+            next_at: 0,
+            last_try: 0,
+            limits: None,
+            error: None,
+            loaded: false,
+            db_cache: HashMap::new(),
+        }
+    }
+
+    pub fn limits(&self) -> Option<&GeminiLimits> {
+        self.limits.as_ref()
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    pub fn age_minutes(&self, now: i64) -> i64 {
+        if self.fetched_at == 0 {
+            0
+        } else {
+            (now - self.fetched_at).max(0) / 60_000
+        }
+    }
+
+    pub fn forget(&mut self) {
+        self.fetched_at = 0;
+        self.next_at = 0;
+        self.last_try = 0;
+        self.limits = None;
+        self.error = None;
+        self.loaded = true;
+        self.db_cache.clear();
+    }
+
+    /// Parte 1: límites cada 5 min; tras fallo espera 10 min; `fresh` salta la espera pero no antes de 30 s.
+    pub fn fetch_limits(&mut self, fresh: bool) {
+        let now = now_ms();
+        if !self.loaded {
+            self.load_cache();
+            self.loaded = true;
+        }
+        if now < self.next_at && !(fresh && now - self.last_try > FRESH_COOLDOWN_MS) {
+            return;
+        }
+        self.last_try = now;
+
+        match run_agy_usage() {
+            Ok(limits) => {
+                self.limits = Some(limits);
+                self.fetched_at = now;
+                self.error = None;
+                self.next_at = now + EVERY_MS;
+            }
+            Err(msg) => {
+                self.error = Some(msg);
+                self.next_at = now + FAIL_WAIT_MS;
+            }
+        }
+        self.save_cache();
+    }
+
+    /// Parte 2: tokens desde las bases SQLite locales. `all = false` lee solo las modificadas en los últimos 8 días.
+    /// Cualquier fallo devuelve None (sin mostrar error al usuario).
+    pub fn load_tokens(&mut self, all: bool, now: i64) -> Option<Vec<Rec>> {
+        let cutoff = now - RECENT_DAYS_MS;
+        let mut present = HashSet::new();
+        let mut any_ok = false;
+        let mut out = Vec::new();
+
+        for dir in &self.db_dirs {
+            let rd = match fs::read_dir(dir) {
+                Ok(r) => r,
+                Err(_) => continue,
+            };
+            for entry in rd.flatten() {
+                let path = entry.path();
+                let is_db = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("db"));
+                if !is_db {
+                    continue;
+                }
+                let stamp = match file_stamp(&path) {
+                    Some(s) => s,
+                    None => continue,
+                };
+                present.insert(path.clone());
+                if !all && stamp.latest_mtime_ms() < cutoff {
+                    continue;
+                }
+                let need_read = match self.db_cache.get(&path) {
+                    Some(e) => e.stamp != stamp,
+                    None => true,
+                };
+                if need_read {
+                    if let Some(recs) = read_db_tokens(&path) {
+                        any_ok = true;
+                        out.extend(recs.iter().cloned());
+                        self.db_cache.insert(path, DbEntry { stamp, recs });
+                    }
+                } else if let Some(e) = self.db_cache.get(&path) {
+                    any_ok = true;
+                    out.extend(e.recs.iter().cloned());
+                }
+            }
+        }
+
+        self.db_cache.retain(|k, _| present.contains(k));
+        if !any_ok {
+            return None;
+        }
+        out.sort_by_key(|r| r.t);
+        Some(out)
+    }
+
+    fn load_cache(&mut self) {
+        let text = match fs::read_to_string(&self.cache_file) {
+            Ok(t) => t,
+            Err(_) => return,
+        };
+        let c: GeminiCache = match serde_json::from_str(&text) {
+            Ok(v) => v,
+            Err(_) => return,
+        };
+        self.fetched_at = c.at;
+        self.limits = c.limits;
+        self.next_at = c.next_at;
+        self.error = c.error;
+    }
+
+    fn save_cache(&self) {
+        let cache = GeminiCache {
+            at: self.fetched_at,
+            limits: self.limits.clone(),
+            next_at: self.next_at,
+            error: self.error.clone(),
+        };
+        if let Ok(bytes) = serde_json::to_vec(&cache) {
+            let _ = write_atomic(&self.cache_file, &bytes);
+        }
+    }
+}
+
+// --- Parte 1: agy usage --json ---
+
+#[derive(Deserialize)]
+struct AgyOutput {
+    status: Option<String>,
+    command: Option<AgyCommand>,
+}
+
+#[derive(Deserialize)]
+struct AgyCommand {
+    data: Option<AgyData>,
+}
+
+#[derive(Deserialize)]
+struct AgyData {
+    groups: Option<Vec<AgyGroup>>,
+}
+
+#[derive(Deserialize)]
+struct AgyGroup {
+    name: Option<String>,
+    buckets: Option<Vec<AgyBucket>>,
+}
+
+#[derive(Deserialize)]
+struct AgyBucket {
+    id: Option<String>,
+    window: Option<String>,
+    remaining_fraction: Option<f64>,
+    reset_time: Option<String>,
+}
+
+fn find_agy() -> Option<PathBuf> {
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let cand = dir.join("agy.exe");
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let cand = PathBuf::from(local).join("agy").join("bin").join("agy.exe");
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+fn run_agy_usage() -> Result<GeminiLimits, String> {
+    let exe = find_agy().ok_or_else(|| "agy no está instalado".to_string())?;
+    let mut child = Command::new(&exe)
+        .args(["usage", "--json"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                "agy no está instalado".to_string()
+            } else {
+                "respuesta inesperada de agy".to_string()
+            }
+        })?;
+
+    // Se lee stdout en otro hilo para no bloquear por tubería llena mientras esperamos el timeout.
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "respuesta inesperada de agy".to_string())?;
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 8192];
+        loop {
+            match stdout.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let take = n.min(MAX_AGY_STDOUT.saturating_sub(buf.len()));
+                    buf.extend_from_slice(&chunk[..take]);
+                    if buf.len() >= MAX_AGY_STDOUT {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        let _ = tx.send(buf);
+    });
+
+    let deadline = Instant::now() + AGY_TIMEOUT;
+    let bytes = match rx.recv_timeout(AGY_TIMEOUT) {
+        Ok(b) => b,
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("agy tardó demasiado en responder".to_string());
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("respuesta inesperada de agy".to_string());
+        }
+    };
+
+    // Espera a que termine el proceso dentro del mismo límite de 20 s.
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) => {
+                if !st.success() {
+                    return Err("respuesta inesperada de agy".to_string());
+                }
+                break;
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("agy tardó demasiado en responder".to_string());
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => return Err("respuesta inesperada de agy".to_string()),
+        }
+    }
+
+    parse_agy_json(&bytes).ok_or_else(|| "respuesta inesperada de agy".to_string())
+}
+
+fn parse_agy_json(bytes: &[u8]) -> Option<GeminiLimits> {
+    let out: AgyOutput = serde_json::from_slice(bytes).ok()?;
+    if out.status.as_deref() != Some("SUCCESS") {
+        return None;
+    }
+    let groups = out.command?.data?.groups?;
+    let mut res = GeminiLimits::default();
+    let mut found = false;
+
+    for g in groups {
+        let gname = g.name.as_deref().unwrap_or("");
+        for b in g.buckets.unwrap_or_default() {
+            let rem = match b.remaining_fraction {
+                Some(f) if f.is_finite() => f,
+                _ => continue,
+            };
+            let bucket = GeminiBucket {
+                used_pct: ((1.0 - rem) * 100.0).clamp(0.0, 100.0),
+                reset_at: b.reset_time.as_deref().and_then(parse_iso_ms),
+            };
+            let id = b.id.as_deref().unwrap_or("");
+            let win = b.window.as_deref().unwrap_or("");
+            if id == "gemini-5h" || (gname.contains("Gemini") && win == "5h") {
+                res.gemini_5h = Some(bucket);
+                found = true;
+            } else if id == "gemini-weekly" || (gname.contains("Gemini") && win == "weekly") {
+                res.gemini_weekly = Some(bucket);
+                found = true;
+            } else if id == "3p-5h" || (gname.contains("Claude") && win == "5h") {
+                res.third_party_5h = Some(bucket);
+                found = true;
+            } else if id == "3p-weekly" || (gname.contains("Claude") && win == "weekly") {
+                res.third_party_weekly = Some(bucket);
+                found = true;
+            }
+        }
+    }
+    if found { Some(res) } else { None }
+}
+
+// --- Parte 2: lectura SQLite (solo lectura) y decodificador protobuf mínimo ---
+
+fn file_stamp(db_path: &Path) -> Option<DbStamp> {
+    let db_meta = fs::metadata(db_path).ok()?;
+    let db_mtime_ms = mtime_ms(&db_meta);
+    let mut wal_os = db_path.as_os_str().to_os_string();
+    wal_os.push("-wal");
+    let (wal_size, wal_mtime_ms) = match fs::metadata(PathBuf::from(wal_os)) {
+        Ok(m) => (m.len(), mtime_ms(&m)),
+        Err(_) => (0, 0),
+    };
+    Some(DbStamp {
+        db_size: db_meta.len(),
+        db_mtime_ms,
+        wal_size,
+        wal_mtime_ms,
+    })
+}
+
+fn mtime_ms(m: &fs::Metadata) -> i64 {
+    m.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+struct SqliteDb(*mut c_void);
+impl Drop for SqliteDb {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                sqlite3_close_v2(self.0);
+            }
+        }
+    }
+}
+
+struct SqliteStmt(*mut c_void);
+impl Drop for SqliteStmt {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                sqlite3_finalize(self.0);
+            }
+        }
+    }
+}
+
+fn read_db_tokens(path: &Path) -> Option<Vec<Rec>> {
+    let file_name = path.file_name()?.to_string_lossy().into_owned();
+    let path_str = path.to_str()?;
+    let path_c = CString::new(path_str).ok()?;
+
+    let mut raw_db: *mut c_void = std::ptr::null_mut();
+    let rc = unsafe {
+        sqlite3_open_v2(
+            path_c.as_ptr(),
+            &mut raw_db,
+            SQLITE_OPEN_READONLY,
+            std::ptr::null(),
+        )
+    };
+    let db = SqliteDb(raw_db);
+    if rc != SQLITE_OK || db.0.is_null() {
+        return None;
+    }
+    unsafe {
+        sqlite3_busy_timeout(db.0, 500);
+    }
+
+    let sql = b"SELECT idx, metadata FROM steps WHERE step_type = 15\0";
+    let mut raw_stmt: *mut c_void = std::ptr::null_mut();
+    let rc = unsafe {
+        sqlite3_prepare_v2(
+            db.0,
+            sql.as_ptr() as *const c_char,
+            -1,
+            &mut raw_stmt,
+            std::ptr::null_mut(),
+        )
+    };
+    let stmt = SqliteStmt(raw_stmt);
+    if rc != SQLITE_OK || stmt.0.is_null() {
+        return None;
+    }
+
+    let mut recs = Vec::new();
+    loop {
+        let step_rc = unsafe { sqlite3_step(stmt.0) };
+        if step_rc != SQLITE_ROW {
+            break;
+        }
+        let idx = unsafe { sqlite3_column_int64(stmt.0, 0) };
+        let ptr = unsafe { sqlite3_column_blob(stmt.0, 1) };
+        let len = unsafe { sqlite3_column_bytes(stmt.0, 1) };
+        if ptr.is_null() || len <= 0 {
+            continue;
+        }
+        let blob = unsafe { std::slice::from_raw_parts(ptr, len as usize) };
+        if let Some((t_ms, u)) = parse_step_metadata(blob) {
+            recs.push(Rec {
+                t: t_ms,
+                s: Some(file_name.clone()),
+                k: Some(format!("{}:{}", file_name, idx)),
+                u,
+            });
+        }
+    }
+    Some(recs)
+}
+
+/// Decodifica el protobuf `metadata` de un paso:
+/// - campo 1 (msg) -> campo 1 (varint) = segundos unix de inicio
+/// - campo 9 (msg) -> campo 2 (input), campo 3 (output), campo 5 (cache_read); sin campo 9 se omite.
+pub fn parse_step_metadata(mut blob: &[u8]) -> Option<(i64, [i64; 4])> {
+    let mut ts_secs: Option<u64> = None;
+    let mut usage: Option<[i64; 4]> = None;
+
+    while !blob.is_empty() {
+        let tag = read_varint(&mut blob)?;
+        let field = tag >> 3;
+        let wire = (tag & 7) as u8;
+        if field == 0 {
+            return None;
+        }
+        match (field, wire) {
+            (1, 2) => {
+                let sub = read_len_delimited(&mut blob)?;
+                ts_secs = parse_ts_submsg(sub)?;
+            }
+            (9, 2) => {
+                let sub = read_len_delimited(&mut blob)?;
+                usage = Some(parse_usage_submsg(sub)?);
+            }
+            _ => skip_field(&mut blob, wire)?,
+        }
+    }
+
+    let u = usage?;
+    let secs = ts_secs?;
+    Some((secs.saturating_mul(1000) as i64, u))
+}
+
+fn parse_ts_submsg(mut sub: &[u8]) -> Option<Option<u64>> {
+    let mut secs = None;
+    while !sub.is_empty() {
+        let tag = read_varint(&mut sub)?;
+        let field = tag >> 3;
+        let wire = (tag & 7) as u8;
+        if field == 0 {
+            return None;
+        }
+        match (field, wire) {
+            (1, 0) => secs = Some(read_varint(&mut sub)?),
+            _ => skip_field(&mut sub, wire)?,
+        }
+    }
+    Some(secs)
+}
+
+fn parse_usage_submsg(mut sub: &[u8]) -> Option<[i64; 4]> {
+    let mut input = 0i64;
+    let mut output = 0i64;
+    let mut cache_read = 0i64;
+    while !sub.is_empty() {
+        let tag = read_varint(&mut sub)?;
+        let field = tag >> 3;
+        let wire = (tag & 7) as u8;
+        if field == 0 {
+            return None;
+        }
+        match (field, wire) {
+            (2, 0) => input = read_varint(&mut sub)? as i64,
+            (3, 0) => output = read_varint(&mut sub)? as i64,
+            (5, 0) => cache_read = read_varint(&mut sub)? as i64,
+            _ => skip_field(&mut sub, wire)?,
+        }
+    }
+    Some([input, output, 0, cache_read])
+}
+
+fn read_varint(cur: &mut &[u8]) -> Option<u64> {
+    let mut val = 0u64;
+    let mut shift = 0u32;
+    for i in 0..10 {
+        let b = *cur.get(i)?;
+        val |= ((b & 0x7F) as u64) << shift;
+        if (b & 0x80) == 0 {
+            *cur = &cur[i + 1..];
+            return Some(val);
+        }
+        shift += 7;
+        if shift >= 64 {
+            return None;
+        }
+    }
+    None
+}
+
+fn read_len_delimited<'a>(cur: &mut &'a [u8]) -> Option<&'a [u8]> {
+    let len = read_varint(cur)? as usize;
+    if len > cur.len() {
+        return None;
+    }
+    let (head, tail) = cur.split_at(len);
+    *cur = tail;
+    Some(head)
+}
+
+fn skip_field(cur: &mut &[u8], wire: u8) -> Option<()> {
+    match wire {
+        0 => {
+            read_varint(cur)?;
+            Some(())
+        }
+        1 => {
+            if cur.len() < 8 {
+                return None;
+            }
+            *cur = &cur[8..];
+            Some(())
+        }
+        2 => {
+            read_len_delimited(cur)?;
+            Some(())
+        }
+        5 => {
+            if cur.len() < 4 {
+                return None;
+            }
+            *cur = &cur[4..];
+            Some(())
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn encode_varint(mut v: u64, out: &mut Vec<u8>) {
+        loop {
+            let b = (v & 0x7F) as u8;
+            v >>= 7;
+            if v == 0 {
+                out.push(b);
+                break;
+            }
+            out.push(b | 0x80);
+        }
+    }
+
+    fn encode_msg(field: u64, payload: &[u8], out: &mut Vec<u8>) {
+        encode_varint((field << 3) | 2, out);
+        encode_varint(payload.len() as u64, out);
+        out.extend_from_slice(payload);
+    }
+
+    #[test]
+    fn protobuf_good_and_truncated() {
+        // Campo 1 (ts): field 1 = 1_766_540_000
+        let mut ts = Vec::new();
+        encode_varint((1 << 3) | 0, &mut ts);
+        encode_varint(1_766_540_000, &mut ts);
+
+        // Campo 9 (usage): input=1200, output=350, cache_read=9000, más un fixed32 a saltar
+        let mut us = Vec::new();
+        encode_varint((2 << 3) | 0, &mut us);
+        encode_varint(1200, &mut us);
+        encode_varint((3 << 3) | 0, &mut us);
+        encode_varint(350, &mut us);
+        encode_varint((4 << 3) | 5, &mut us);
+        us.extend_from_slice(&42u32.to_le_bytes());
+        encode_varint((5 << 3) | 0, &mut us);
+        encode_varint(9000, &mut us);
+
+        let mut blob = Vec::new();
+        encode_msg(1, &ts, &mut blob);
+        // Campo 3 (fixed64) a saltar
+        encode_varint((3 << 3) | 1, &mut blob);
+        blob.extend_from_slice(&99u64.to_le_bytes());
+        encode_msg(9, &us, &mut blob);
+
+        let (t_ms, u) = parse_step_metadata(&blob).unwrap();
+        assert_eq!(t_ms, 1_766_540_000_000);
+        assert_eq!(u, [1200, 350, 0, 9000]);
+
+        // Blob truncado en cualquier prefijo nunca debe hacer pánico y devuelve None.
+        for cut in 0..blob.len() {
+            let res = parse_step_metadata(&blob[..cut]);
+            if cut > 0 {
+                // Hasta antes de completar el campo 9, nunca produce un resultado válido.
+                assert!(res.is_none());
+            }
+        }
+
+        // Sin campo 9 se omite.
+        let mut no_usage = Vec::new();
+        encode_msg(1, &ts, &mut no_usage);
+        assert!(parse_step_metadata(&no_usage).is_none());
+    }
+}
