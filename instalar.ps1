@@ -84,9 +84,13 @@ if (Test-Path $localExe) {
   Say 'Se va a compilar el programa. Tarda cerca de un minuto; al terminar aparecerá otra ventana.'
   Stop-Widget $PSScriptRoot
   # Con & y no con Start-Process: cargo.exe es un enlace a rustup.exe y Start-Process ejecutaría «rustup build».
-  & $cargo.Source build --release --manifest-path (Join-Path $PSScriptRoot 'Cargo.toml') --target-dir (Join-Path $PSScriptRoot 'target')
+  # Desde la carpeta del repo: cargo busca ahí .cargo\config.toml, que incrusta el runtime de C.
+  Push-Location $PSScriptRoot
+  & $cargo.Source build --release --target-dir target
+  $built = $LASTEXITCODE -eq 0
+  Pop-Location
   $src = Join-Path $PSScriptRoot 'target\release\AIQuotaBar.exe'
-  if ($LASTEXITCODE -ne 0 -or -not (Test-Path $src)) {
+  if (-not $built -or -not (Test-Path $src)) {
     Say 'No se pudo compilar AI Quota Bar con Cargo.' 'Error'
     exit 1
   }
