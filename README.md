@@ -7,6 +7,7 @@ Escrito en Rust. Es un MVP: parte del widget en C# [`tokens-claude-code`](https:
 ## Qué muestra
 
 - **Tira en la barra de tareas:** una línea por IA, con el tiempo hasta el reinicio de 5 horas y el porcentaje usado de los límites de 5 horas y semanal. Sin permiso para los límites de Claude, muestra sus tokens de hoy y de la semana.
+- **Panel en otro monitor:** el widget flotante recuerda dónde lo dejaste, incluido el monitor. Si ese monitor se desconecta, pasa a la pantalla principal y vuelve a su sitio al reconectarlo. En Ajustes › Ventana se puede ver a la vez que la tira.
 - **Tarjeta al pasar el mouse:** además, tokens que quedan (estimados), hora de reinicio, tokens de hoy y contexto de la última respuesta. Un clic la deja abierta.
 - **Avisos:** una notificación de Windows cuando un límite pasa el 80 % y otra al 95 %, y una más cuando ese cupo se renueva. Los porcentajes se cambian en Ajustes › Avisos, donde también se apagan.
 - **Atajos de teclado:** mostrar u ocultar el widget, actualizar, abrir Ajustes y mostrar en la barra de tareas, desde cualquier programa. Vienen vacíos: se asignan en Ajustes › Atajos.

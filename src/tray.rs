@@ -215,8 +215,8 @@ pub fn context_menu_items(s: &Settings, session: Option<NeedsSession>) -> Vec<Me
         checked: false,
         disabled: false,
     });
-    if !s.taskbar {
-        // En modo barra el widget actúa como tarjeta: no se fija ni se oculta en la bandeja.
+    if !s.card_mode() {
+        // En modo tarjeta el widget no se fija ni se oculta.
         items.push(MenuItem::Action {
             id: IDM_PIN,
             label: "Fijar encima de otras ventanas".to_string(),
@@ -226,6 +226,8 @@ pub fn context_menu_items(s: &Settings, session: Option<NeedsSession>) -> Vec<Me
         });
         let hide_label = if s.hidden {
             "Mostrar widget"
+        } else if s.taskbar {
+            "Ocultar widget"
         } else {
             "Ocultar en la bandeja"
         };
@@ -320,5 +322,39 @@ mod tests {
         let end2 = buf2.iter().position(|&u| u == 0).unwrap();
         assert_eq!(end2, 127);
         assert_eq!(String::from_utf16(&buf2[..end2]).unwrap(), s2);
+    }
+
+    #[test]
+    fn context_menu_shows_pin_and_hide_outside_card_mode() {
+        fn find_label(items: &[MenuItem], target: u32) -> Option<&str> {
+            items.iter().find_map(|it| match it {
+                MenuItem::Action { id, label, .. } if *id == target => Some(label.as_str()),
+                _ => None,
+            })
+        }
+
+        // Flotante puro.
+        let mut s = Settings::default();
+        let items = context_menu_items(&s, None);
+        assert!(find_label(&items, IDM_PIN).is_some());
+        assert_eq!(find_label(&items, IDM_HIDE), Some("Ocultar en la bandeja"));
+
+        // Solo tira (modo tarjeta): sin fijar ni ocultar.
+        s.taskbar = true;
+        s.keep_floating = false;
+        let items = context_menu_items(&s, None);
+        assert!(find_label(&items, IDM_PIN).is_none());
+        assert!(find_label(&items, IDM_HIDE).is_none());
+
+        // Tira + flotante: muestra fijar y "Ocultar widget".
+        s.keep_floating = true;
+        let items = context_menu_items(&s, None);
+        assert!(find_label(&items, IDM_PIN).is_some());
+        assert_eq!(find_label(&items, IDM_HIDE), Some("Ocultar widget"));
+
+        // Oculto en tira + flotante.
+        s.hidden = true;
+        let items = context_menu_items(&s, None);
+        assert_eq!(find_label(&items, IDM_HIDE), Some("Mostrar widget"));
     }
 }

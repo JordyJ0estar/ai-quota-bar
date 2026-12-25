@@ -33,11 +33,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     PBT_APMRESUMESUSPEND, PM_REMOVE, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, TPM_BOTTOMALIGN,
     TPM_HORIZONTAL, TPM_LEFTALIGN, TPM_RIGHTALIGN, TPM_TOPALIGN, TPM_VERTICAL, WA_INACTIVE,
-    WM_ACTIVATE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM,
-    WM_ENDSESSION, WM_ERASEBKGND, WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MEASUREITEM,
-    WM_MENUCHAR, WM_MOUSEMOVE, WM_NCLBUTTONDOWN, WM_PAINT, WM_POWERBROADCAST, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP, WTS_SESSION_UNLOCK,
+    WM_ACTIVATE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_DRAWITEM, WM_ENDSESSION, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_HOTKEY,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MEASUREITEM, WM_MENUCHAR, WM_MOUSEMOVE, WM_NCLBUTTONDOWN,
+    WM_PAINT, WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WM_WTSSESSION_CHANGE,
+    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WTS_SESSION_UNLOCK,
 };
 
 use crate::anim::{self, Anims, FAST_MS, FRAME_MS};
@@ -48,6 +48,7 @@ use crate::hotkeys;
 use crate::menu::{self, PopupAnchor};
 use crate::model::{Level, Quota, Row, View};
 use crate::notices::{self, SeenMap};
+use crate::place;
 use crate::plan::NeedsSession;
 use crate::settings_ui;
 use crate::strip;
@@ -68,6 +69,7 @@ const TIMER_STRIP: usize = 3;
 const TIMER_CARD: usize = 4;
 const TIMER_ANIM: usize = 5;
 const TIMER_NOTICE: usize = 6;
+const TIMER_PLACE: usize = 7;
 
 #[derive(Clone, Debug)]
 enum HitKind {
@@ -194,9 +196,11 @@ struct WidgetState {
     last_hint: Option<String>,
     tracking_mouse: bool,
     placed: bool,
+    drag_from: Option<(i32, i32)>,
     first_paint: bool,
-    // Modo tarjeta junto a la tira de la barra de tareas
+    // Estado de la tira y del modo tarjeta
     mode_taskbar: bool,
+    mode_card: bool,
     card_open: bool,
     card_stuck: bool,
     hover_wait: u32,
@@ -208,6 +212,7 @@ thread_local! {
     static WIDGET: RefCell<Option<WidgetState>> = const { RefCell::new(None) };
     static TRAY: RefCell<Option<Tray>> = const { RefCell::new(None) };
     static NOTICE_ON: Cell<bool> = const { Cell::new(false) };
+    static PLACING: Cell<bool> = const { Cell::new(false) };
     static SEEN: RefCell<Option<SeenMap>> = const { RefCell::new(None) };
 }
 
@@ -243,7 +248,7 @@ pub fn create(initial_view: Option<View>, bench_cb: Option<fn()>) -> HWND {
 
     let title_w = wide_str(OsStr::new(APP_NAME));
     let mut ex_style = WS_EX_LAYERED | WS_EX_TOOLWINDOW;
-    if s.pinned && !s.taskbar {
+    if s.pinned && !s.card_mode() {
         ex_style |= WS_EX_TOPMOST;
     }
 
@@ -312,8 +317,10 @@ pub fn create(initial_view: Option<View>, bench_cb: Option<fn()>) -> HWND {
             last_hint: None,
             tracking_mouse: false,
             placed: false,
+            drag_from: None,
             first_paint: true,
             mode_taskbar: false,
+            mode_card: false,
             card_open: false,
             card_stuck: false,
             hover_wait: 0,
@@ -342,7 +349,7 @@ pub fn create(initial_view: Option<View>, bench_cb: Option<fn()>) -> HWND {
 
     apply_look_window();
     relayout();
-    place_floating_initial();
+    place_floating();
 
     if !bench {
         if s.taskbar {
@@ -356,8 +363,15 @@ pub fn create(initial_view: Option<View>, bench_cb: Option<fn()>) -> HWND {
                 SetTimer(hwnd, TIMER_STRIP, 250, None);
             }
         }
+        if s.card_mode() {
+            WIDGET.with(|w| {
+                if let Some(st) = w.borrow_mut().as_mut() {
+                    st.mode_card = true;
+                }
+            });
+        }
         update_tray_visibility();
-        if !s.hidden && !s.taskbar {
+        if !s.hidden && !s.card_mode() {
             unsafe {
                 ShowWindow(hwnd, SW_SHOW);
             }
@@ -452,7 +466,7 @@ pub fn render_snapshot() -> Bitmap {
         let Some(st) = borrow.as_mut() else {
             return Bitmap::new(1, 1);
         };
-        let card_mode = s.taskbar && !app::is_bench();
+        let card_mode = s.card_mode() && !app::is_bench();
         ensure_fonts(st, &s);
         let fonts = st.fonts.as_ref().unwrap();
         let (bw, bh) = {
@@ -517,7 +531,7 @@ pub fn show_front() {
         return;
     }
     let s = app::settings();
-    if s.taskbar {
+    if s.card_mode() {
         show_card(true);
         return;
     }
@@ -584,6 +598,10 @@ pub fn shutdown() {
 // --- Eventos enviados desde la tira de la barra de tareas ---
 
 pub fn on_strip_clicked() {
+    if !app::settings().card_mode() {
+        show_front();
+        return;
+    }
     let stuck_open = WIDGET.with(|w| {
         w.borrow()
             .as_ref()
@@ -602,6 +620,9 @@ pub fn on_strip_right_clicked() {
 }
 
 pub fn on_strip_hover_started() {
+    if !app::settings().card_mode() {
+        return;
+    }
     let h = WIDGET.with(|w| {
         let mut borrow = w.borrow_mut();
         let st = borrow.as_mut()?;
@@ -634,7 +655,7 @@ fn apply_look_window() {
     unsafe {
         SetLayeredWindowAttributes(h, 0, alpha, LWA_ALPHA);
     }
-    if !s.taskbar {
+    if !s.card_mode() {
         let z = if s.pinned {
             HWND_TOPMOST
         } else {
@@ -667,23 +688,38 @@ fn apply_mode() {
     let snap = WIDGET.with(|w| {
         let borrow = w.borrow();
         let st = borrow.as_ref()?;
-        Some((st.hwnd, st.mode_taskbar, st.card_open))
+        Some((st.hwnd, st.mode_taskbar, st.mode_card, st.card_open))
     });
-    let Some((h, was_taskbar, card_open)) = snap else {
+    let Some((h, was_taskbar, was_card, card_open)) = snap else {
         return;
     };
 
-    if s.taskbar {
-        if !was_taskbar {
-            WIDGET.with(|w| {
-                if let Some(st) = w.borrow_mut().as_mut() {
-                    st.mode_taskbar = true;
-                }
-            });
+    if s.taskbar != was_taskbar {
+        WIDGET.with(|w| {
+            if let Some(st) = w.borrow_mut().as_mut() {
+                st.mode_taskbar = s.taskbar;
+            }
+        });
+        if s.taskbar {
             strip::enable();
             unsafe {
                 SetTimer(h, TIMER_STRIP, 250, None);
             }
+        } else {
+            unsafe {
+                KillTimer(h, TIMER_STRIP);
+            }
+            strip::disable();
+        }
+    }
+
+    if s.card_mode() {
+        if !was_card {
+            WIDGET.with(|w| {
+                if let Some(st) = w.borrow_mut().as_mut() {
+                    st.mode_card = true;
+                }
+            });
         }
         if !card_open {
             unsafe {
@@ -691,20 +727,18 @@ fn apply_mode() {
             }
         }
     } else {
-        if was_taskbar {
+        if was_card {
             WIDGET.with(|w| {
                 if let Some(st) = w.borrow_mut().as_mut() {
-                    st.mode_taskbar = false;
+                    st.mode_card = false;
                     st.card_open = false;
                     st.card_stuck = false;
                 }
             });
             unsafe {
-                KillTimer(h, TIMER_STRIP);
                 KillTimer(h, TIMER_CARD);
             }
-            strip::disable();
-            place_floating_initial();
+            place_floating();
             let z = if s.pinned {
                 HWND_TOPMOST
             } else {
@@ -950,7 +984,7 @@ fn hide_card() {
                 KillTimer(h, TIMER_ANIM);
             }
         }
-        if app::settings().taskbar {
+        if app::settings().card_mode() {
             unsafe {
                 ShowWindow(h, SW_HIDE);
             }
@@ -1052,36 +1086,70 @@ fn place_card() {
     }
 }
 
-fn place_floating_initial() {
-    let (h, scale) = match WIDGET.with(|w| w.borrow().as_ref().map(|st| (st.hwnd, st.scale))) {
-        Some(v) => v,
-        None => return,
-    };
-    let mut r = RECT {
-        left: 0,
-        top: 0,
-        right: 0,
-        bottom: 0,
-    };
-    unsafe {
-        GetWindowRect(h, &mut r);
+fn floating_pos(w: i32, h: i32, scale: f32) -> Option<(i32, i32)> {
+    let s = app::settings();
+    let margin = (16.0 * scale).round() as i32;
+    place::resolve(&s.positions, &place::monitors(), w, h, margin)
+}
+
+struct PlacingGuard;
+impl Drop for PlacingGuard {
+    fn drop(&mut self) {
+        PLACING.with(|p| p.set(false));
     }
-    let w = r.right - r.left;
-    let height = r.bottom - r.top;
-    let wa = primary_work_area();
-    let m = (16.0 * scale).round() as i32;
-    let x = wa.right - w - m;
-    let y = wa.bottom - height - m;
-    unsafe {
-        SetWindowPos(
-            h,
-            ptr::null_mut(),
-            x,
-            y,
-            0,
-            0,
-            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-        );
+}
+
+fn place_floating() {
+    if PLACING.with(|p| p.replace(true)) {
+        return;
+    }
+    let _guard = PlacingGuard;
+
+    for _ in 0..2 {
+        let Some((h, scale)) = WIDGET.with(|w| w.borrow().as_ref().map(|st| (st.hwnd, st.scale)))
+        else {
+            return;
+        };
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        unsafe {
+            GetWindowRect(h, &mut r);
+        }
+        let w = r.right - r.left;
+        let height = r.bottom - r.top;
+        let Some((x, y)) = floating_pos(w, height, scale) else {
+            return;
+        };
+        unsafe {
+            SetWindowPos(
+                h,
+                ptr::null_mut(),
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+        let mut after = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        unsafe {
+            GetWindowRect(h, &mut after);
+        }
+        let nw = after.right - after.left;
+        let nh = after.bottom - after.top;
+        // Si cambiar de monitor disparó WM_DPICHANGED y cambió el tamaño, reubica una vez más.
+        if nw == w && nh == height && after.left == x && after.top == y {
+            break;
+        }
     }
     WIDGET.with(|w| {
         if let Some(st) = w.borrow_mut().as_mut() {
@@ -1119,7 +1187,8 @@ fn relayout() {
 fn relayout_ex(anchor_bottom_right: bool) {
     let s = app::settings();
     let look = Look::from(&s);
-    let card_mode = s.taskbar && !app::is_bench();
+    let bench = app::is_bench();
+    let card_mode = s.card_mode() && !bench;
 
     let res = WIDGET.with(|w| {
         let mut borrow = w.borrow_mut();
@@ -1141,10 +1210,10 @@ fn relayout_ex(anchor_bottom_right: bool) {
             &mut dummy,
         );
         st.backbuf_dirty = true;
-        Some((st.hwnd, nw, nh, st.placed))
+        Some((st.hwnd, nw, nh, st.placed, st.scale, st.drag_from.is_some()))
     });
 
-    let Some((h, nw, nh, placed)) = res else {
+    let Some((h, nw, nh, placed, scale, dragging)) = res else {
         return;
     };
 
@@ -1163,9 +1232,12 @@ fn relayout_ex(anchor_bottom_right: bool) {
     if nw != cur_w || nh != cur_h {
         // Con la tarjeta sin tira, la esquina inferior derecha se mantiene y no se vuelve a ubicar junto al cursor.
         if anchor_bottom_right && placed && (!card_mode || !strip::is_shown()) {
-            // Mantiene fija la esquina inferior derecha al crecer o encogerse.
-            let nx = cur.right - nw;
-            let ny = cur.bottom - nh;
+            // Mantiene fija la esquina inferior derecha (o la guardada del monitor) al cambiar de tamaño.
+            let (nx, ny) = if !card_mode && !bench && !dragging {
+                floating_pos(nw, nh, scale).unwrap_or((cur.right - nw, cur.bottom - nh))
+            } else {
+                (cur.right - nw, cur.bottom - nh)
+            };
             unsafe {
                 SetWindowPos(
                     h,
@@ -1995,7 +2067,7 @@ fn toggle_hidden(ask: bool) {
     }
     if ask && s.pinned {
         let msg = wide_str(OsStr::new(
-            "El widget está fijado encima de otras ventanas.\nPara ocultarlo en la bandeja hay que quitar el fijado.\n\n¿Quitar el fijado y ocultarlo?",
+            "El widget está fijado encima de otras ventanas.\nPara ocultarlo hay que quitar el fijado.\n\n¿Quitar el fijado y ocultarlo?",
         ));
         let cap = wide_str(OsStr::new(APP_NAME));
         let res = unsafe { MessageBoxW(hwnd(), msg.as_ptr(), cap.as_ptr(), MB_YESNO | MB_ICONQUESTION) };
@@ -2138,7 +2210,7 @@ unsafe extern "system" fn widget_wnd_proc(
 
             let s = app::settings();
             let look = Look::from(&s);
-            let card_mode = s.taskbar && !app::is_bench();
+            let card_mode = s.card_mode() && !app::is_bench();
             let anim_enabled = !app::is_bench() && anim::system_enabled();
 
             let (trigger_bench, timer_op) = WIDGET.with(|w| {
@@ -2294,7 +2366,7 @@ unsafe extern "system" fn widget_wnd_proc(
                 // Al hacer clic en la acción no se cierra ni se arrastra la tarjeta.
                 Some(HitKind::SessionAction(_)) => crate::request_reactivate(),
                 _ => {
-                    if !app::settings().taskbar {
+                    if !app::settings().card_mode() {
                         // Arrastre nativo por cualquier área vacía en modo flotante.
                         ReleaseCapture();
                         SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, 0);
@@ -2381,7 +2453,13 @@ unsafe extern "system" fn widget_wnd_proc(
                             "Minimizar".to_string()
                         }
                     }
-                    HitKind::Hide => "Ocultar en la bandeja".to_string(),
+                    HitKind::Hide => {
+                        if s.taskbar {
+                            "Ocultar widget".to_string()
+                        } else {
+                            "Ocultar en la bandeja".to_string()
+                        }
+                    }
                     HitKind::Gear => "Ajustes".to_string(),
                     HitKind::SessionAction(act) => act.tooltip().to_string(),
                 });
@@ -2436,13 +2514,58 @@ unsafe extern "system" fn widget_wnd_proc(
                 let should_hide = WIDGET.with(|w| {
                     w.borrow()
                         .as_ref()
-                        .is_some_and(|st| st.card_stuck && app::settings().taskbar)
+                        .is_some_and(|st| st.card_stuck && app::settings().card_mode())
                 });
                 if should_hide {
                     hide_card();
                 }
             }
             0
+        }
+        WM_ENTERSIZEMOVE => {
+            let mut r = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            if GetWindowRect(hwnd, &mut r) != 0 {
+                WIDGET.with(|w| {
+                    if let Some(st) = w.borrow_mut().as_mut() {
+                        st.drag_from = Some((r.left, r.top));
+                    }
+                });
+            }
+            0
+        }
+        WM_EXITSIZEMOVE => {
+            let from = WIDGET.with(|w| w.borrow_mut().as_mut().and_then(|st| st.drag_from.take()));
+            if let Some((fx, fy)) = from {
+                if !app::settings().card_mode() && !app::is_bench() {
+                    let mut r = RECT {
+                        left: 0,
+                        top: 0,
+                        right: 0,
+                        bottom: 0,
+                    };
+                    if GetWindowRect(hwnd, &mut r) != 0 && (r.left != fx || r.top != fy) {
+                        let mons = place::monitors();
+                        if let Some(mon) = place::monitor_at(r, &mons).cloned() {
+                            app::change(|x| place::remember(&mut x.positions, &mons, r, &mon));
+                        }
+                    }
+                }
+            }
+            0
+        }
+        WM_DISPLAYCHANGE => {
+            let dragging =
+                WIDGET.with(|w| w.borrow().as_ref().is_some_and(|st| st.drag_from.is_some()));
+            if !app::settings().card_mode() && !app::is_bench() && !dragging {
+                place_floating();
+                SetTimer(hwnd, TIMER_PLACE, 1000, None);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_TIMER => {
             match wparam {
@@ -2475,6 +2598,14 @@ unsafe extern "system" fn widget_wnd_proc(
                     NOTICE_ON.with(|n| n.set(false));
                     update_tray_visibility();
                 }
+                TIMER_PLACE => {
+                    KillTimer(hwnd, TIMER_PLACE);
+                    let dragging = WIDGET
+                        .with(|w| w.borrow().as_ref().is_some_and(|st| st.drag_from.is_some()));
+                    if !app::settings().card_mode() && !app::is_bench() && !dragging {
+                        place_floating();
+                    }
+                }
                 _ => {}
             }
             0
@@ -2489,7 +2620,8 @@ unsafe extern "system" fn widget_wnd_proc(
                         st.backbuf_dirty = true;
                     }
                 });
-                if lparam != 0 && !app::settings().taskbar {
+                let card_mode = app::settings().card_mode();
+                if lparam != 0 && !card_mode {
                     let r = *(lparam as *const RECT);
                     SetWindowPos(
                         hwnd,
@@ -2502,6 +2634,14 @@ unsafe extern "system" fn widget_wnd_proc(
                     );
                 }
                 relayout_ex(false);
+                let (placed, dragging) = WIDGET.with(|w| {
+                    w.borrow()
+                        .as_ref()
+                        .map_or((false, false), |st| (st.placed, st.drag_from.is_some()))
+                });
+                if !card_mode && !app::is_bench() && placed && !dragging {
+                    place_floating();
+                }
             }
             0
         }
@@ -2527,7 +2667,7 @@ unsafe extern "system" fn widget_wnd_proc(
         WM_HOTKEY => {
             match wparam {
                 1 => {
-                    if app::settings().taskbar {
+                    if app::settings().card_mode() {
                         on_strip_clicked();
                     } else {
                         toggle_hidden(false);
@@ -2552,6 +2692,7 @@ unsafe extern "system" fn widget_wnd_proc(
             KillTimer(hwnd, TIMER_CARD);
             KillTimer(hwnd, TIMER_ANIM);
             KillTimer(hwnd, TIMER_NOTICE);
+            KillTimer(hwnd, TIMER_PLACE);
             WTSUnRegisterSessionNotification(hwnd);
 
             // Drena vistas pendientes en la cola para no fugar memoria si el worker ya las publicó.

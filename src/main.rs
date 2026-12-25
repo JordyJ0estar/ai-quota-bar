@@ -17,6 +17,7 @@ mod menu;
 #[allow(dead_code)]
 mod model;
 mod notices;
+mod place;
 #[allow(dead_code)]
 mod plan;
 #[allow(dead_code)]

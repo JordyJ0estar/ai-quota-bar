@@ -13,6 +13,7 @@ use windows_sys::Win32::System::Registry::{
 };
 
 use crate::hotkeys::{self, Hotkey};
+use crate::place::{SavedPos, MAX_SAVED};
 use crate::util::{format_iso_utc, now_ms, wide_str, write_atomic};
 
 pub struct Paths {
@@ -124,6 +125,8 @@ pub struct Settings {
     pub minimized: bool,
     pub hidden: bool,
     pub taskbar: bool,
+    pub keep_floating: bool,
+    pub positions: Vec<SavedPos>,
     pub show_claude: bool,
     pub show_gemini: bool,
     pub notify: bool,
@@ -146,6 +149,8 @@ impl Default for Settings {
             minimized: false,
             hidden: false,
             taskbar: false,
+            keep_floating: false,
+            positions: Vec::new(),
             show_claude: true,
             show_gemini: true,
             notify: true,
@@ -161,6 +166,11 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// El widget es solo la tarjeta de la tira.
+    pub fn card_mode(&self) -> bool {
+        self.taskbar && !self.keep_floating
+    }
+
     pub fn set_theme(&mut self, name: &str) {
         if let Some(cols) = theme_colors(name) {
             self.theme = Some(name.to_string());
@@ -227,6 +237,21 @@ impl Settings {
         }
         if let Some(b) = obj.get("taskbar").and_then(|v| v.as_bool()) {
             s.taskbar = b;
+        }
+        if let Some(b) = obj.get("keepFloating").and_then(|v| v.as_bool()) {
+            s.keep_floating = b;
+        }
+        if let Some(arr) = obj.get("positions").and_then(|v| v.as_array()) {
+            let mut positions = Vec::new();
+            for item in arr {
+                if let Some(p) = parse_saved_pos(item) {
+                    positions.push(p);
+                    if positions.len() >= MAX_SAVED {
+                        break;
+                    }
+                }
+            }
+            s.positions = positions;
         }
         if let Some(b) = obj.get("showClaude").and_then(|v| v.as_bool()) {
             s.show_claude = b;
@@ -323,6 +348,22 @@ impl Settings {
         m.insert("minimized".to_string(), Value::Bool(self.minimized));
         m.insert("hidden".to_string(), Value::Bool(self.hidden));
         m.insert("taskbar".to_string(), Value::Bool(self.taskbar));
+        m.insert("keepFloating".to_string(), Value::Bool(self.keep_floating));
+        m.insert(
+            "positions".to_string(),
+            Value::Array(
+                self.positions
+                    .iter()
+                    .map(|p| {
+                        let mut pm = Map::new();
+                        pm.insert("monitor".to_string(), Value::String(p.monitor.clone()));
+                        pm.insert("right".to_string(), Value::from(p.right));
+                        pm.insert("bottom".to_string(), Value::from(p.bottom));
+                        Value::Object(pm)
+                    })
+                    .collect(),
+            ),
+        );
         m.insert("showClaude".to_string(), Value::Bool(self.show_claude));
         m.insert("showGemini".to_string(), Value::Bool(self.show_gemini));
         m.insert("notify".to_string(), Value::Bool(self.notify));
@@ -376,6 +417,24 @@ fn valid_notify_level(v: &Value) -> Option<u8> {
     } else {
         None
     }
+}
+
+fn parse_saved_pos(v: &Value) -> Option<SavedPos> {
+    let obj = v.as_object()?;
+    let monitor = obj.get("monitor")?.as_str()?;
+    if monitor.is_empty() || monitor.chars().count() > 256 {
+        return None;
+    }
+    let right = obj.get("right")?.as_i64()?;
+    let bottom = obj.get("bottom")?.as_i64()?;
+    if !(-100_000..=100_000).contains(&right) || !(-100_000..=100_000).contains(&bottom) {
+        return None;
+    }
+    Some(SavedPos {
+        monitor: monitor.to_string(),
+        right: right as i32,
+        bottom: bottom as i32,
+    })
 }
 
 #[derive(Clone, Debug, Default)]
@@ -688,5 +747,71 @@ mod tests {
             assert_eq!(Settings::load(&file).notify_at, [80, 95]);
         }
         let _ = fs::remove_file(&file);
+    }
+
+    #[test]
+    fn positions_keep_floating_and_card_mode() {
+        let mut s = Settings::default();
+        assert!(!s.keep_floating);
+        assert!(s.positions.is_empty());
+
+        // Tabla de verdad de card_mode.
+        for (tb, kf, want) in [
+            (false, false, false),
+            (false, true, false),
+            (true, false, true),
+            (true, true, false),
+        ] {
+            s.taskbar = tb;
+            s.keep_floating = kf;
+            assert_eq!(s.card_mode(), want);
+        }
+
+        let file = std::env::temp_dir().join("aqb-pos-test-settings.json");
+        s.keep_floating = true;
+        s.positions = vec![
+            SavedPos {
+                monitor: r"\\?\DISPLAY#PHN1#1&0&UID1#{guid}".to_string(),
+                right: 16,
+                bottom: 48,
+            },
+            SavedPos {
+                monitor: r"\\.\DISPLAY1".to_string(),
+                right: -10,
+                bottom: 100_000,
+            },
+        ];
+        s.save(&file).unwrap();
+        let loaded = Settings::load(&file);
+        assert!(loaded.keep_floating);
+        assert_eq!(loaded.positions, s.positions);
+
+        // Descarta entradas inválidas y recorta al máximo permitido.
+        let long_id = "x".repeat(257);
+        let raw = format!(
+            r#"{{
+                "keepFloating": true,
+                "positions": [
+                    {{"monitor": "", "right": 10, "bottom": 10}},
+                    {{"monitor": "{long_id}", "right": 10, "bottom": 10}},
+                    {{"monitor": "M0", "right": 10.5, "bottom": 10}},
+                    {{"monitor": "M0", "right": "10", "bottom": 10}},
+                    {{"monitor": "M0", "right": 100001, "bottom": 10}},
+                    {{"monitor": "M0", "right": 10, "bottom": -100001}},
+                    {{"monitor": "M1", "right": 1, "bottom": 2}},
+                    {{"monitor": "M2", "right": 3, "bottom": 4}},
+                    {{"monitor": "M3", "right": 5, "bottom": 6}},
+                    {{"monitor": "M4", "right": 7, "bottom": 8}},
+                    {{"monitor": "M5", "right": 9, "bottom": 10}}
+                ]
+            }}"#
+        );
+        fs::write(&file, raw).unwrap();
+        let filtered = Settings::load(&file);
+        let _ = fs::remove_file(&file);
+        assert!(filtered.keep_floating);
+        assert_eq!(filtered.positions.len(), MAX_SAVED);
+        assert_eq!(filtered.positions[0].monitor, "M1");
+        assert_eq!(filtered.positions[MAX_SAVED - 1].monitor, "M4");
     }
 }

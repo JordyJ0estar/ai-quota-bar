@@ -127,6 +127,7 @@ enum RowId {
     ColorTarget,
     Favorites,
     Taskbar,
+    KeepFloating,
     Pinned,
     Minimized,
     ShowClaude,
@@ -152,7 +153,7 @@ struct RowSpec {
     line: bool,
 }
 
-const ALL_ROWS: [RowSpec; 26] = [
+const ALL_ROWS: [RowSpec; 27] = [
     // Apariencia
     RowSpec {
         id: RowId::Style,
@@ -210,6 +211,13 @@ const ALL_ROWS: [RowSpec; 26] = [
         title: "Mostrar en la barra de tareas",
         desc: "Una tira junto al reloj con los límites de 5 horas y semanal de cada IA. Al pasar el mouse muestra el widget; un clic lo deja abierto; clic derecho abre el menú.",
         keywords: "taskbar barra reloj bandeja",
+        line: true,
+    },
+    RowSpec {
+        id: RowId::KeepFloating,
+        title: "Mantener también el widget flotante",
+        desc: "El widget queda siempre a la vista donde lo dejes, también en otro monitor. Un clic en la tira lo trae al frente.",
+        keywords: "monitor pantalla segundo celular panel",
         line: true,
     },
     RowSpec {
@@ -417,6 +425,7 @@ enum Action {
     SaveFav,
     RemoveFav(String),
     ToggleTaskbar(bool),
+    ToggleKeepFloating(bool),
     TogglePinned(bool),
     ToggleMinimized(bool),
     ToggleShowClaude(bool),
@@ -647,6 +656,7 @@ fn row_ctrl_size(id: RowId, k: f32) -> (f32, f32) {
         RowId::ColorTarget => (px(6.0, k) + px(100.0, k) * 3.0, px(36.0, k)),
         RowId::Favorites => (px(170.0, k), px(36.0, k)),
         RowId::Taskbar
+        | RowId::KeepFloating
         | RowId::Pinned
         | RowId::Minimized
         | RowId::ShowClaude
@@ -837,6 +847,9 @@ fn compute_layout(
         push_header(&mut protos, "Resultados".to_string());
         let mut found = 0usize;
         for spec in &ALL_ROWS {
+            if spec.id == RowId::KeepFloating && !settings.taskbar {
+                continue;
+            }
             let hay = fold(&format!("{} {} {}", spec.title, spec.desc, spec.keywords));
             if hay.contains(&q_folded) {
                 found += 1;
@@ -874,6 +887,9 @@ fn compute_layout(
             2 => {
                 push_header(&mut protos, "Ventana".to_string());
                 push_row(&mut protos, RowId::Taskbar);
+                if settings.taskbar {
+                    push_row(&mut protos, RowId::KeepFloating);
+                }
                 push_row(&mut protos, RowId::Pinned);
                 push_row(&mut protos, RowId::Minimized);
                 push_group(&mut protos, "IA visibles");
@@ -999,6 +1015,7 @@ fn compute_layout(
                         }
                         RowId::Favorites => lo.hits.push((ctrl_rect, HitTarget::SaveFavBtn)),
                         RowId::Taskbar
+                        | RowId::KeepFloating
                         | RowId::Pinned
                         | RowId::Minimized
                         | RowId::ShowClaude
@@ -1629,6 +1646,7 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
                     }
                     RowId::Usage => draw_toggle(c, *ctrl_rect, 1.0, false, 0.0, k, false),
                     RowId::Taskbar
+                    | RowId::KeepFloating
                     | RowId::Pinned
                     | RowId::Minimized
                     | RowId::ShowClaude
@@ -1641,6 +1659,7 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
                     | RowId::Gemini => {
                         let on = match *id {
                             RowId::Taskbar => a.settings.taskbar,
+                            RowId::KeepFloating => a.settings.keep_floating,
                             RowId::Pinned => a.settings.pinned,
                             RowId::Minimized => a.settings.minimized,
                             RowId::ShowClaude => a.settings.show_claude,
@@ -2470,6 +2489,16 @@ impl SettingsWin {
             )
         };
         self.scroll_y = self.scroll_y.clamp(0.0, lo.max_scroll);
+        if let Some(f) = self.focus {
+            if !lo.tab_order.iter().any(|(id, _)| *id == f) {
+                self.focus = None;
+            }
+        }
+        if let Some(h) = self.hover {
+            if !lo.hits.iter().any(|&(_, t)| t == h) {
+                self.hover = None;
+            }
+        }
         self.layout = lo;
     }
 
@@ -2735,13 +2764,16 @@ pub fn sync() {
 }
 
 pub fn render_page(page: usize, scale: f32) -> Bitmap {
+    render_page_with(page, scale, &app::settings())
+}
+
+fn render_page_with(page: usize, scale: f32, settings: &Settings) -> Bitmap {
     let k = if scale.is_finite() {
         scale.clamp(0.5, 4.0)
     } else {
         1.0
     };
     let p = page.min(NAV_ITEMS.len() - 1);
-    let settings = app::settings();
     let consent = app::consent();
     let startup = Startup::is_enabled();
     let w = (BASE_W * k).round() as i32;
@@ -2749,7 +2781,7 @@ pub fn render_page(page: usize, scale: f32) -> Bitmap {
     let fonts = Fonts::new(k, &settings.font);
     let wheel_bmp = build_wheel_bitmap(px(220.0, k) as i32);
     let edit_key_idx = 1; // "bg" (Fondo)
-    let hsv = gfx::to_hsv(color_or(&settings, COLOR_KEYS[edit_key_idx]));
+    let hsv = gfx::to_hsv(color_or(settings, COLOR_KEYS[edit_key_idx]));
     let mut bmp = Bitmap::new(w, h);
     {
         let mut canvas = bmp.canvas();
@@ -2761,7 +2793,7 @@ pub fn render_page(page: usize, scale: f32) -> Bitmap {
             h as f32,
             p,
             "",
-            &settings,
+            settings,
             0.0,
             version::available(),
         );
@@ -2771,7 +2803,7 @@ pub fn render_page(page: usize, scale: f32) -> Bitmap {
             scale: k,
             page: p,
             query: "",
-            settings: &settings,
+            settings,
             consent: &consent,
             startup,
             edit_key_idx,
@@ -2900,6 +2932,14 @@ fn run_action(hwnd: HWND, action: Action) {
         }
         Action::ToggleTaskbar(v) => {
             app::change(|s| s.taskbar = v);
+        }
+        Action::ToggleKeepFloating(v) => {
+            app::change(|s| {
+                s.keep_floating = v;
+                if v {
+                    s.hidden = false; // activarla promete verlo
+                }
+            });
         }
         Action::TogglePinned(v) => {
             app::change(|s| s.pinned = v);
@@ -3527,6 +3567,7 @@ fn activate_row_key(w: &SettingsWin, id: RowId, settings: &Settings, consent: &C
         RowId::ResetLook => Action::ResetLook,
         RowId::Favorites => Action::SaveFav,
         RowId::Taskbar => Action::ToggleTaskbar(!settings.taskbar),
+        RowId::KeepFloating => Action::ToggleKeepFloating(!settings.keep_floating),
         RowId::Pinned => Action::TogglePinned(!settings.pinned),
         RowId::Minimized => Action::ToggleMinimized(!settings.minimized),
         RowId::ShowClaude => Action::ToggleShowClaude(!settings.show_claude),
@@ -4605,6 +4646,62 @@ mod tests {
     }
 
     #[test]
+    fn keep_floating_row_follows_taskbar_setting() {
+        let _token = gfx::Token::start().expect("GDI+ debe iniciar");
+        let mut settings = Settings::default();
+        let fonts = Fonts::new(1.0, &settings.font);
+        let mut scratch = Bitmap::new(920, 640);
+        let canvas = scratch.canvas();
+
+        let has_row = |lo: &Layout| {
+            lo.blocks
+                .iter()
+                .any(|b| matches!(b, Block::Row { id: RowId::KeepFloating, .. }))
+        };
+        let has_hit = |lo: &Layout| {
+            lo.hits
+                .iter()
+                .any(|&(_, t)| t == HitTarget::Toggle(RowId::KeepFloating))
+        };
+        let has_tab = |lo: &Layout| {
+            lo.tab_order
+                .iter()
+                .any(|(f, _)| *f == FocusId::Row(RowId::KeepFloating))
+        };
+
+        // Con taskbar = false no aparece ni en Ventana ni al buscar "monitor".
+        settings.taskbar = false;
+        let lo_page_off =
+            compute_layout(&canvas, &fonts, 1.0, 920.0, 640.0, 2, "", &settings, 0.0, false);
+        let lo_search_off = compute_layout(
+            &canvas, &fonts, 1.0, 920.0, 640.0, 0, "monitor", &settings, 0.0, false,
+        );
+        assert!(!has_row(&lo_page_off) && !has_hit(&lo_page_off) && !has_tab(&lo_page_off));
+        assert!(!has_row(&lo_search_off) && !has_hit(&lo_search_off) && !has_tab(&lo_search_off));
+
+        // Con taskbar = true aparece justo tras Taskbar en Ventana y al buscar "monitor".
+        settings.taskbar = true;
+        let lo_page_on =
+            compute_layout(&canvas, &fonts, 1.0, 920.0, 640.0, 2, "", &settings, 0.0, false);
+        let lo_search_on = compute_layout(
+            &canvas, &fonts, 1.0, 920.0, 640.0, 0, "monitor", &settings, 0.0, false,
+        );
+        assert!(has_row(&lo_page_on) && has_hit(&lo_page_on) && has_tab(&lo_page_on));
+        assert!(has_row(&lo_search_on) && has_hit(&lo_search_on) && has_tab(&lo_search_on));
+
+        let row_ids: Vec<RowId> = lo_page_on
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Row { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let tb_idx = row_ids.iter().position(|&id| id == RowId::Taskbar).unwrap();
+        assert_eq!(row_ids.get(tb_idx + 1), Some(&RowId::KeepFloating));
+    }
+
+    #[test]
     #[ignore]
     fn capture_pages_to_png() {
         let _token = gfx::Token::start().expect("GDI+ debe iniciar");
@@ -4617,6 +4714,15 @@ mod tests {
             bmp.save_png(&out_dir.join(format!("{}_{}.png", i, name)))
                 .expect("guardar PNG");
         }
+        let mut s_tira = Settings::default();
+        s_tira.taskbar = true;
+        s_tira.keep_floating = true;
+        let bmp_tira = render_page_with(2, 1.0, &s_tira);
+        assert_eq!(bmp_tira.width(), 920);
+        assert_eq!(bmp_tira.height(), 640);
+        bmp_tira
+            .save_png(&out_dir.join("2_ventana_tira.png"))
+            .expect("guardar PNG");
     }
 
     // Herramienta manual: guarda fotogramas PNG en AQB_FRAMES para revisarlos a ojo.
