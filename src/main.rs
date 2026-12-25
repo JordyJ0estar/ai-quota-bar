@@ -12,9 +12,11 @@ mod config;
 mod gemini;
 #[allow(dead_code)]
 mod gfx;
+mod hotkeys;
 mod menu;
 #[allow(dead_code)]
 mod model;
+mod notices;
 #[allow(dead_code)]
 mod plan;
 #[allow(dead_code)]
@@ -23,6 +25,7 @@ mod strip;
 mod tray;
 #[allow(dead_code)]
 mod util;
+mod version;
 mod widget;
 
 use std::cell::RefCell;
@@ -146,6 +149,7 @@ pub(crate) fn show_now() -> Show {
 
 /// Sincroniza permisos y visibilidad de Claude desde la UI; incrementa la generación si cambian.
 pub(crate) fn sync_policy() {
+    version::set_enabled(app::settings().check_updates);
     let c = app::consent();
     let s = show_now();
     let next = (if c.usage { POL_USAGE } else { 0 })
@@ -662,6 +666,7 @@ fn start_worker(hwnd_raw: isize, initial_consent: Consent, initial_show: Show) {
             let mut claude = Claude::new(&paths);
             let mut plan = Plan::new(&paths);
             let mut gemini = Gemini::new(&paths);
+            let mut checker = version::Checker::new(&paths);
             let mut pending_login: Option<PendingLogin> = None;
 
             loop {
@@ -727,6 +732,14 @@ fn start_worker(hwnd_raw: isize, initial_consent: Consent, initial_show: Show) {
                                 }
                             }
                             post_view(hwnd_raw, full);
+                            if worker_off() {
+                                break;
+                            }
+                            if checker.run() {
+                                unsafe {
+                                    PostMessageW(hwnd_raw as HWND, widget::WM_APP_VERSION, 0, 0);
+                                }
+                            }
                         }
                         WorkerCmd::Refresh {
                             consent,
@@ -791,6 +804,14 @@ fn start_worker(hwnd_raw: isize, initial_consent: Consent, initial_show: Show) {
                                 }
                             }
                             post_view(hwnd_raw, view);
+                            if worker_off() {
+                                break;
+                            }
+                            if checker.run() {
+                                unsafe {
+                                    PostMessageW(hwnd_raw as HWND, widget::WM_APP_VERSION, 0, 0);
+                                }
+                            }
                         }
                         WorkerCmd::Reactivate { consent, show } => {
                             handle_reactivate(
@@ -993,8 +1014,8 @@ fn run_bench() {
     )
     .save_png(&bench_sibling(&ctx.file, "-tira-clara.png"));
 
-    // Capturas de las 4 páginas de Ajustes
-    for p in 0..4usize {
+    // Capturas de las páginas de Ajustes
+    for p in 0..settings_ui::PAGES {
         let bmp = settings_ui::render_page(p, scale);
         let _ = bmp.save_png(&bench_sibling(&ctx.file, &format!("-ajustes{}.png", p)));
     }
@@ -1306,6 +1327,7 @@ fn demo_view(vencida: bool) -> View {
         mini_level: Level::Ok,
         tray: "Claude 59% · Gemini 7%".to_string(),
         strip,
+        quotas: Vec::new(),
     }
 }
 

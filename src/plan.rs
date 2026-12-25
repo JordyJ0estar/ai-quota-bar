@@ -309,7 +309,7 @@ pub struct Plan {
     loaded: bool,
 }
 
-enum HttpErr {
+pub(crate) enum HttpErr {
     RateLimited(i64),
     Unauthorized,
     Network,
@@ -471,8 +471,9 @@ impl Plan {
 
         let mut new_usage: Option<PlanUsage> = None;
         let mut new_email: Option<(Option<String>, i64)> = None;
+        let headers = claude_headers(&token);
         let result = (|| -> Result<(), HttpErr> {
-            let usage_bytes = winhttp_get("/api/oauth/usage", &token, now)?;
+            let usage_bytes = winhttp_get(API_HOST, "/api/oauth/usage", &headers, now)?;
             let parsed: PlanUsage =
                 serde_json::from_slice(&usage_bytes).map_err(|_| HttpErr::Network)?;
             new_usage = Some(parsed);
@@ -481,7 +482,7 @@ impl Plan {
                 return Ok(());
             }
             if account && (self.email.is_none() || now - self.email_at > DAY_MS) {
-                match winhttp_get("/api/oauth/profile", &token, now) {
+                match winhttp_get(API_HOST, "/api/oauth/profile", &headers, now) {
                     Ok(profile_bytes) => {
                         if let Ok(v) = serde_json::from_slice::<Value>(&profile_bytes) {
                             let em = v
@@ -824,8 +825,15 @@ impl Drop for HInternet {
     }
 }
 
-/// GET HTTPS con validación de certificados por defecto, exclusivamente contra api.anthropic.com.
-fn winhttp_get(path: &str, token: &str, now: i64) -> Result<Vec<u8>, HttpErr> {
+fn claude_headers(token: &str) -> String {
+    format!(
+        "Authorization: Bearer {}\r\nanthropic-beta: oauth-2025-04-20\r\n",
+        token
+    )
+}
+
+/// GET HTTPS con validación de certificados por defecto, sin redirecciones y con límite de tamaño.
+pub(crate) fn winhttp_get(host: &str, path: &str, headers: &str, now: i64) -> Result<Vec<u8>, HttpErr> {
     let agent = wide_str(OsStr::new("AIQuotaBar/1.0"));
     let session = HInternet(unsafe {
         WinHttpOpen(
@@ -849,9 +857,9 @@ fn winhttp_get(path: &str, token: &str, now: i64) -> Result<Vec<u8>, HttpErr> {
         );
     }
 
-    let host = wide_str(OsStr::new(API_HOST));
+    let host_w = wide_str(OsStr::new(host));
     let conn = HInternet(unsafe {
-        WinHttpConnect(session.0, host.as_ptr(), INTERNET_DEFAULT_HTTPS_PORT, 0)
+        WinHttpConnect(session.0, host_w.as_ptr(), INTERNET_DEFAULT_HTTPS_PORT, 0)
     });
     if conn.0.is_null() {
         return Err(HttpErr::Network);
@@ -888,21 +896,19 @@ fn winhttp_get(path: &str, token: &str, now: i64) -> Result<Vec<u8>, HttpErr> {
         return Err(HttpErr::Network);
     }
 
-    let headers = format!(
-        "Authorization: Bearer {}\r\nanthropic-beta: oauth-2025-04-20\r\n",
-        token
-    );
-    let headers_w = wide_str(OsStr::new(&headers));
-    let ok = unsafe {
-        WinHttpAddRequestHeaders(
-            req.0,
-            headers_w.as_ptr(),
-            (headers_w.len().saturating_sub(1)) as u32,
-            WINHTTP_ADDREQ_FLAG_ADD,
-        )
-    };
-    if ok == 0 {
-        return Err(HttpErr::Network);
+    if !headers.is_empty() {
+        let headers_w = wide_str(OsStr::new(headers));
+        let ok = unsafe {
+            WinHttpAddRequestHeaders(
+                req.0,
+                headers_w.as_ptr(),
+                (headers_w.len().saturating_sub(1)) as u32,
+                WINHTTP_ADDREQ_FLAG_ADD,
+            )
+        };
+        if ok == 0 {
+            return Err(HttpErr::Network);
+        }
     }
 
     let ok = unsafe {
@@ -948,10 +954,7 @@ fn winhttp_get(path: &str, token: &str, now: i64) -> Result<Vec<u8>, HttpErr> {
         return Err(HttpErr::Unauthorized);
     }
     if !(200..300).contains(&status) {
-        return Err(HttpErr::Message(format!(
-            "api.anthropic.com respondió {}",
-            status
-        )));
+        return Err(HttpErr::Message(format!("{} respondió {}", host, status)));
     }
 
     let mut body = Vec::new();

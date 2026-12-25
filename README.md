@@ -8,6 +8,8 @@ Escrito en Rust. Es un MVP: parte del widget en C# [`tokens-claude-code`](https:
 
 - **Tira en la barra de tareas:** una línea por IA, con el tiempo hasta el reinicio de 5 horas y el porcentaje usado de los límites de 5 horas y semanal. Sin permiso para los límites de Claude, muestra sus tokens de hoy y de la semana.
 - **Tarjeta al pasar el mouse:** además, tokens que quedan (estimados), hora de reinicio, tokens de hoy y contexto de la última respuesta. Un clic la deja abierta.
+- **Avisos:** una notificación de Windows cuando un límite pasa el 80 % y otra al 95 %, y una más cuando ese cupo se renueva. Los porcentajes se cambian en Ajustes › Avisos, donde también se apagan.
+- **Atajos de teclado:** mostrar u ocultar el widget, actualizar, abrir Ajustes y mostrar en la barra de tareas, desde cualquier programa. Vienen vacíos: se asignan en Ajustes › Atajos.
 - **Ajustes:** temas, colores, fuente, tamaño, qué IA se ven, inicio con Windows y permisos.
 
 ## Instalar
@@ -50,7 +52,7 @@ El programa no está firmado, así que Windows puede mostrar un aviso al abrirlo
 
 ### Actualizar o quitar
 
-Para actualizar, instala de nuevo por cualquiera de los tres caminos: se conservan tus ajustes y permisos. La versión instalada aparece en Ajustes, abajo a la izquierda.
+Para actualizar, instala de nuevo por cualquiera de los tres caminos: se conservan tus ajustes y permisos. La versión instalada aparece en Ajustes, abajo a la izquierda; si hay una más nueva, ahí mismo verás un enlace para descargarla. El widget nunca se actualiza solo.
 
 Para quitarlo: «Desinstalar AI Quota Bar» en el menú Inicio.
 
@@ -64,6 +66,9 @@ Cada fuente se activa con un permiso, que se pide al abrir y se cambia en Ajuste
 | Límites de Claude | `api.anthropic.com`, con la sesión de Claude Code. El token se usa en memoria y no se guarda. |
 | Límites de Gemini | `agy usage`, de la CLI de Antigravity. |
 | Tokens de Gemini | Bases locales de Antigravity. Solo se leen contadores y fechas. |
+| Versión nueva | `api.github.com`, una vez al día. No envía datos tuyos; GitHub ve tu IP, como cualquier web. |
+
+La consulta de versión nueva es la única que no pide permiso al abrir: viene activada y se apaga en Ajustes › Avisos.
 
 El formato local de Antigravity y la consulta de límites de Claude no están documentados: una actualización puede dejar esos datos sin mostrar.
 
@@ -82,12 +87,28 @@ cargo test
 
 Para instalar desde el código, con [Rust](https://rustup.rs), abre `instalar.cmd` en la carpeta del repositorio.
 
-Para publicar una versión: cambia `version` en `Cargo.toml`, compila para actualizar `Cargo.lock`, guarda el cambio y sube la etiqueta. GitHub la prueba, la compila y la publica en Releases.
+### Publicar una versión
 
-```powershell
-git tag v0.1.0
-git push origin v0.1.0
-```
+Se hace a mano: el flujo de `.github/workflows/version.yml` no arranca mientras GitHub Actions esté bloqueado en la cuenta.
+
+1. Cambia la versión en `Cargo.toml` y `app.manifest`, y compila para actualizar `Cargo.lock`.
+2. Prueba, compila y arma el zip con su SHA-256:
+
+   ```powershell
+   cargo test --locked
+   cargo build --release --locked
+   $d = 'target\publicar\v0.2.0'
+   New-Item -ItemType Directory "$d\AIQuotaBar" | Out-Null
+   Copy-Item target\release\AIQuotaBar.exe, instalar.cmd, instalar.ps1 "$d\AIQuotaBar"
+   Compress-Archive "$d\AIQuotaBar" "$d\AIQuotaBar.zip"
+   $h = (Get-FileHash "$d\AIQuotaBar.zip" -Algorithm SHA256).Hash.ToLower()
+   "$h  AIQuotaBar.zip" | Set-Content "$d\AIQuotaBar.zip.sha256" -Encoding ascii
+   ```
+
+3. Guarda el cambio y sube la etiqueta: `git tag v0.2.0` y `git push origin main v0.2.0`.
+4. En GitHub › Releases, crea la versión con esa etiqueta, sube `AIQuotaBar.zip` y `AIQuotaBar.zip.sha256`, y márcala como la última.
+
+No cambies los nombres de esos dos archivos: los enlaces de descarga y `obtener.ps1` dependen de ellos.
 
 ## Créditos
 

@@ -15,6 +15,7 @@ use crate::util::{fmt_tokens, now_ms, parse_iso_ms, sum_tokens, LocalTz, Rec};
 const FIVE_H_MS: i64 = 5 * 3_600_000;
 const SEVEN_D_MS: i64 = 7 * 86_400_000;
 const DAY_MS: i64 = 86_400_000;
+const FRESH_MIN: i64 = 10;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Level {
@@ -86,6 +87,16 @@ pub struct Strip {
     pub cells: Vec<StripCell>,
 }
 
+/// Muestra reciente de una ventana de cupo para los avisos; las de datos viejos o con error no se incluyen.
+#[derive(Clone, Debug)]
+pub struct Quota {
+    pub id: &'static str,      // "claude-5h", "claude-sem", "gemini-5h", "gemini-sem"
+    pub name: &'static str,    // "Claude · 5 horas", "Claude · Semana", "Gemini · 5 horas", "Gemini · Semana"
+    pub pct: f64,
+    pub reset_at: Option<i64>, // ms UTC
+    pub at: String,            // clock_at(...) o vacío si reset_at es None
+}
+
 #[derive(Clone, Debug)]
 pub struct View {
     pub providers: Vec<Provider>,
@@ -97,6 +108,7 @@ pub struct View {
     pub mini_level: Level,
     pub tray: String,
     pub strip: Vec<Strip>,
+    pub quotas: Vec<Quota>,
 }
 
 impl View {
@@ -236,7 +248,7 @@ fn sum_in_range(recs: &[Rec], from: i64, to: i64) -> i64 {
     recs[start..end].iter().map(|r| sum_tokens(&r.u)).sum()
 }
 
-fn fmt_pct(pct: Option<f64>) -> String {
+pub(crate) fn fmt_pct(pct: Option<f64>) -> String {
     match pct {
         Some(p) => format!("{}%", p.round() as i64),
         None => "–".to_string(),
@@ -542,6 +554,39 @@ fn session_context(recs: &[Rec], sid: &str) -> Option<i64> {
     })
 }
 
+fn is_fresh(error: Option<&str>, age_min: i64) -> bool {
+    error.is_none() && age_min < FRESH_MIN
+}
+
+/// Agrega una muestra para avisos; descarta porcentajes faltantes, reinicios inválidos o ventanas ya vencidas.
+fn push_quota(
+    out: &mut Vec<Quota>,
+    id: &'static str,
+    name: &'static str,
+    pct: Option<f64>,
+    reset: Result<Option<i64>, ()>,
+    now: i64,
+    tz: &LocalTz,
+) {
+    let Some(pct) = pct.filter(|p| p.is_finite()) else {
+        return;
+    };
+    let Ok(reset_at) = reset else {
+        return;
+    };
+    if reset_at.is_some_and(|r| r <= now) {
+        return;
+    }
+    let at = reset_at.map(|r| clock_at(tz, r, now)).unwrap_or_default();
+    out.push(Quota {
+        id,
+        name,
+        pct,
+        reset_at,
+        at,
+    });
+}
+
 fn build_from_state(
     paths: &Paths,
     claude: &mut Claude,
@@ -589,6 +634,7 @@ fn build_from_state(
     let mut providers = Vec::new();
     let mut strip = Vec::new();
     let mut mini_parts: Vec<(String, Level)> = Vec::new();
+    let mut quotas = Vec::new();
 
     // --- Proveedor Claude ---
     let mut claude_rows = Vec::new();
@@ -630,6 +676,20 @@ fn build_from_state(
                         build_claude_row("Semana", "Sem", w, SEVEN_D_MS, true, &recs, now, &tz)
                     {
                         claude_rows.push(row);
+                    }
+                }
+                if is_fresh(plan.error(), age) {
+                    for (id, name, win) in [
+                        ("claude-5h", "Claude · 5 horas", u.five_hour.as_ref()),
+                        ("claude-sem", "Claude · Semana", u.seven_day.as_ref()),
+                    ] {
+                        if let Some(w) = win {
+                            let reset = match w.resets_at.as_deref() {
+                                Some(s) => parse_iso_ms(s).map(Some).ok_or(()),
+                                None => Ok(None),
+                            };
+                            push_quota(&mut quotas, id, name, w.utilization, reset, now, &tz);
+                        }
                     }
                 }
             }
@@ -749,6 +809,24 @@ fn build_from_state(
                         &tz,
                     ));
                 }
+                if is_fresh(gemini.error(), age) {
+                    for (id, name, bucket) in [
+                        ("gemini-5h", "Gemini · 5 horas", lim.gemini_5h.as_ref()),
+                        ("gemini-sem", "Gemini · Semana", lim.gemini_weekly.as_ref()),
+                    ] {
+                        if let Some(b) = bucket {
+                            push_quota(
+                                &mut quotas,
+                                id,
+                                name,
+                                Some(b.used_pct),
+                                Ok(b.reset_at),
+                                now,
+                                &tz,
+                            );
+                        }
+                    }
+                }
 
                 let tp_5h = lim.third_party_5h.as_ref().map(|b| b.effective(now));
                 let tp_wk = lim.third_party_weekly.as_ref().map(|b| b.effective(now));
@@ -839,6 +917,7 @@ fn build_from_state(
         mini_level,
         tray,
         strip,
+        quotas,
     }
 }
 
@@ -936,6 +1015,7 @@ mod tests {
             mini_level: Level::None,
             tray: String::new(),
             strip: vec![s("Claude"), s("Gemini")],
+            quotas: Vec::new(),
         };
         assert!(v.keep(Show { claude: false, gemini: true }));
         assert_eq!(v.mini, "Gemini 7%");
@@ -1126,6 +1206,39 @@ mod tests {
         assert_eq!(quedan_text(0, 50.0), "");
         assert_eq!(quedan_text(100, 0.0), "");
         assert!(quedan_text(100, 50.0).starts_with("quedan ~"));
+    }
+
+    #[test]
+    fn is_fresh_requires_no_error_and_recent_sample() {
+        assert!(is_fresh(None, 0));
+        assert!(is_fresh(None, 9));
+        assert!(!is_fresh(None, 10));
+        assert!(!is_fresh(Some("error"), 0));
+    }
+
+    #[test]
+    fn push_quota_drops_invalid_or_finished_windows() {
+        let tz = LocalTz::current();
+        let now = 1_700_000_000_000i64;
+        let mut out = Vec::new();
+
+        // Falta porcentaje o no es finito.
+        push_quota(&mut out, "claude-5h", "Claude · 5 horas", None, Ok(Some(now + 60_000)), now, &tz);
+        push_quota(&mut out, "claude-5h", "Claude · 5 horas", Some(f64::NAN), Ok(Some(now + 60_000)), now, &tz);
+        push_quota(&mut out, "claude-5h", "Claude · 5 horas", Some(f64::INFINITY), Ok(Some(now + 60_000)), now, &tz);
+        // resets_at presente pero inválido.
+        push_quota(&mut out, "claude-5h", "Claude · 5 horas", Some(85.0), Err(()), now, &tz);
+        // Ventana ya vencida (r <= now).
+        push_quota(&mut out, "claude-5h", "Claude · 5 horas", Some(85.0), Ok(Some(now)), now, &tz);
+        push_quota(&mut out, "claude-5h", "Claude · 5 horas", Some(85.0), Ok(Some(now - 1)), now, &tz);
+        assert!(out.is_empty());
+
+        // Ventana futura y ventana sin reset_at sí entran.
+        push_quota(&mut out, "claude-5h", "Claude · 5 horas", Some(82.0), Ok(Some(now + 3_600_000)), now, &tz);
+        push_quota(&mut out, "gemini-5h", "Gemini · 5 horas", Some(0.0), Ok(None), now, &tz);
+        assert_eq!(out.len(), 2);
+        assert!(!out[0].at.is_empty());
+        assert!(out[1].at.is_empty());
     }
 
     // Datos reales de este equipo (red y agy incluidos): cargo test --release vista_real -- --ignored --nocapture

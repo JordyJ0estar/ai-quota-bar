@@ -4,8 +4,8 @@ use std::ptr;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_USER, NIM_ADD, NIM_DELETE,
+    NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, GetSystemMetrics, LoadIconW, LoadImageW, HICON, IDI_APPLICATION, IMAGE_ICON,
@@ -132,6 +132,19 @@ impl Tray {
         }
     }
 
+    /// Prepara una notificación de globo sobre el ícono actual; None si no está en la bandeja.
+    pub fn notice_op(&self, title: &str, text: &str) -> Option<(u32, NOTIFYICONDATAW)> {
+        if !self.added {
+            return None;
+        }
+        let mut nid = self.build_nid(NIF_INFO);
+        nid.szInfoTitle = encode_fixed(title);
+        nid.szInfo = encode_fixed(text);
+        nid.dwInfoFlags = NIIF_USER;
+        nid.hBalloonIcon = self.icon;
+        Some((NIM_MODIFY, nid))
+    }
+
     pub fn mark_add_failed(&mut self) {
         self.added = false;
     }
@@ -144,7 +157,7 @@ impl Tray {
         nid.uFlags = flags;
         nid.uCallbackMessage = WM_APP_TRAY;
         nid.hIcon = self.icon;
-        nid.szTip = encode_tip(&self.tip);
+        nid.szTip = encode_fixed(&self.tip);
         nid
     }
 }
@@ -264,14 +277,15 @@ pub fn show_context_menu(
     }
 }
 
-/// Codifica el tooltip en hasta 127 unidades UTF-16 más NUL final, sin partir nunca un par sustituto.
-fn encode_tip(text: &str) -> [u16; 128] {
-    let mut buf = [0u16; 128];
+/// Codifica un texto en hasta N-1 unidades UTF-16 más NUL final, sin partir nunca un par sustituto.
+fn encode_fixed<const N: usize>(text: &str) -> [u16; N] {
+    let mut buf = [0u16; N];
+    let max = N.saturating_sub(1);
     let mut len = 0usize;
     let mut tmp = [0u16; 2];
     for ch in text.chars() {
         let enc = ch.encode_utf16(&mut tmp);
-        if len + enc.len() > 127 {
+        if len + enc.len() > max {
             break;
         }
         for &u in enc.iter() {
@@ -292,7 +306,7 @@ mod tests {
         let mut s = "a".repeat(126);
         s.push('🚀');
         s.push('z');
-        let buf = encode_tip(&s);
+        let buf = encode_fixed::<128>(&s);
         assert_eq!(buf[126], 0);
         assert_eq!(buf[127], 0);
         let end = buf.iter().position(|&u| u == 0).unwrap();
@@ -302,7 +316,7 @@ mod tests {
         // Con 125 ASCII + 1 emoji (127 unidades exactas): cabe completo.
         let mut s2 = "b".repeat(125);
         s2.push('🚀');
-        let buf2 = encode_tip(&s2);
+        let buf2 = encode_fixed::<128>(&s2);
         let end2 = buf2.iter().position(|&u| u == 0).unwrap();
         assert_eq!(end2, 127);
         assert_eq!(String::from_utf16(&buf2[..end2]).unwrap(), s2);

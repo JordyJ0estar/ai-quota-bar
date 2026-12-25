@@ -23,10 +23,13 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
 };
 use windows_sys::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE,
-    TRACKMOUSEEVENT, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN,
-    VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, MOD_ALT,
+    MOD_CONTROL, MOD_SHIFT, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN,
+    VK_END, VK_ESCAPE, VK_F4, VK_HOME, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU,
+    VK_NEXT, VK_PRIOR, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
+    VK_SPACE, VK_TAB, VK_UP,
 };
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect,
     GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsWindow, KillTimer, LoadCursorW,
@@ -35,12 +38,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, EN_CHANGE, EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, ES_LEFT,
     ES_UPPERCASE, GCLP_HICON, GWLP_WNDPROC, HICON, HMENU, HTCLIENT, IDC_ARROW, IDC_CROSS, IDC_HAND,
     IDC_IBEAM, IDYES, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, MB_ICONQUESTION, MB_ICONWARNING,
-    MB_YESNO, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNA, TPM_LEFTALIGN,
-    TPM_TOPALIGN, TPM_VERTICAL, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
-    WM_DPICHANGED, WM_DRAWITEM, WM_ERASEBKGND, WM_GETICON, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MEASUREITEM, WM_MENUCHAR, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT,
-    WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT, WM_SETICON, WM_TIMER, WNDCLASSEXW, WNDPROC,
-    WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_OVERLAPPED,
+    MB_YESNO, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNA, SW_SHOWNORMAL,
+    TPM_LEFTALIGN, TPM_TOPALIGN, TPM_VERTICAL, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND,
+    WM_CTLCOLOREDIT, WM_DPICHANGED, WM_DRAWITEM, WM_ERASEBKGND, WM_GETICON, WM_KEYDOWN,
+    WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MEASUREITEM, WM_MENUCHAR,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SETFONT, WM_SETICON, WM_SYSCHAR, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW,
+    WNDPROC, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_OVERLAPPED,
     WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 
@@ -48,9 +52,11 @@ use crate::anim::{self, Anims, FAST_MS, FRAME_MS, MOVE_MS};
 use crate::app;
 use crate::config::{is_hex, Consent, Paths, Settings, Startup, THEMES};
 use crate::gfx::{self, Align, Bitmap, Canvas, Color, Font, Logo, Rect, Weight};
+use crate::hotkeys::{self, Hotkey};
 use crate::menu::{self, MenuItem, MenuPalette, PopupAnchor};
 use crate::model::Level;
 use crate::util::wide_str;
+use crate::version;
 use crate::widget;
 
 // Paleta Sk de Ajustes.cs.
@@ -65,6 +71,7 @@ const C_HOVER: Color = Color::rgb(0x3A, 0x3A, 0x37);
 const C_ACTIVE: Color = Color::rgb(0x45, 0x45, 0x3F);
 const C_OFF: Color = Color::rgb(0x5A, 0x5A, 0x55);
 const C_DANGER: Color = Color::rgb(0xE5, 0x48, 0x4D);
+const C_ERROR: Color = Color::rgb(0xF4, 0x82, 0x82);
 const C_NAV_HOVER: Color = Color::rgb(42, 42, 40);
 const C_NAV_IDLE: Color = Color::rgb(220, 220, 214);
 
@@ -74,11 +81,14 @@ const G_SEARCH: &str = "\u{E721}";
 const G_APARIENCIA: &str = "\u{E771}";
 const G_COLORES: &str = "\u{E790}";
 const G_VENTANA: &str = "\u{E8A7}";
+const G_AVISOS: &str = "\u{EA8F}";
+const G_ATAJOS: &str = "\u{E765}";
 const G_PERMISOS: &str = "\u{EA18}";
 const G_FONT: &str = "\u{E8D2}";
 const G_RESET: &str = "\u{E72C}";
 const G_SAVE: &str = "\u{E734}";
 const G_REVOKE: &str = "\u{E74D}";
+const G_CLEAR: &str = "\u{E711}";
 // Los glifos de Segoe MDL2 se dibujan ~2 px más altos que el texto.
 const GLYPH_Y_OFF: f32 = 1.0;
 
@@ -87,12 +97,15 @@ const BASE_H: f32 = 640.0;
 const SIDE_W: f32 = 220.0;
 
 const COLOR_KEYS: [&str; 3] = ["fg", "bg", "bar"];
-const NAV_ITEMS: [(&str, &str, usize); 4] = [
+const NAV_ITEMS: [(&str, &str, usize); 6] = [
     ("Apariencia", G_APARIENCIA, 0),
     ("Colores", G_COLORES, 0),
     ("Ventana", G_VENTANA, 0),
+    ("Avisos", G_AVISOS, 0),
+    ("Atajos", G_ATAJOS, 0),
     ("Permisos", G_PERMISOS, 1),
 ];
+pub const PAGES: usize = NAV_ITEMS.len();
 const NAV_GROUPS: [&str; 2] = ["Preferencias", "Privacidad"];
 
 const ID_EDIT_SEARCH: usize = 101;
@@ -101,6 +114,7 @@ const TIMER_ANIM: usize = 1;
 const CLASS_NAME: &str = "AIQuotaBarSettingsWindow";
 const APP_TITLE: &str = "AI Quota Bar";
 const APP_VERSION_LABEL: &str = concat!("AI Quota Bar ", env!("CARGO_PKG_VERSION"));
+const NEW_VERSION_LABEL: &str = "Hay una versión nueva";
 const WIN_TITLE: &str = "Ajustes · AI Quota Bar";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,6 +132,11 @@ enum RowId {
     ShowClaude,
     ShowGemini,
     Startup,
+    Notify,
+    NotifyFirst,
+    NotifySecond,
+    CheckUpdates,
+    Hotkey(usize),
     Usage,
     Account,
     Plan,
@@ -133,7 +152,7 @@ struct RowSpec {
     line: bool,
 }
 
-const ALL_ROWS: [RowSpec; 18] = [
+const ALL_ROWS: [RowSpec; 26] = [
     // Apariencia
     RowSpec {
         id: RowId::Style,
@@ -228,6 +247,64 @@ const ALL_ROWS: [RowSpec; 18] = [
         keywords: "arranque windows",
         line: false,
     },
+    // Avisos
+    RowSpec {
+        id: RowId::Notify,
+        title: "Avisar cuando quede poco cupo",
+        desc: "Notificación de Windows cuando Claude o Gemini pasan cada nivel de uso, en 5 horas o en la semana, y otra cuando ese cupo se renueva.",
+        keywords: "notificacion alerta limite",
+        line: true,
+    },
+    RowSpec {
+        id: RowId::NotifyFirst,
+        title: "Primer aviso",
+        desc: "Porcentaje usado que lanza el primer aviso.",
+        keywords: "notificacion umbral nivel",
+        line: true,
+    },
+    RowSpec {
+        id: RowId::NotifySecond,
+        title: "Segundo aviso",
+        desc: "Si coincide con el primero, llega uno solo.",
+        keywords: "notificacion umbral nivel",
+        line: false,
+    },
+    RowSpec {
+        id: RowId::CheckUpdates,
+        title: "Avisar si hay una versión nueva",
+        desc: "Una vez al día pregunta a api.github.com cuál es la última versión. No envía datos tuyos (GitHub ve tu IP, como cualquier web) y no descarga ni instala nada.",
+        keywords: "actualizar actualizacion github internet",
+        line: false,
+    },
+    // Atajos
+    RowSpec {
+        id: RowId::Hotkey(0),
+        title: "Mostrar u ocultar el widget",
+        desc: "En la barra de tareas, abre o cierra la tarjeta.",
+        keywords: "atajo teclado tecla combinacion",
+        line: true,
+    },
+    RowSpec {
+        id: RowId::Hotkey(1),
+        title: "Actualizar ahora",
+        desc: "Vuelve a consultar los límites.",
+        keywords: "atajo teclado tecla combinacion",
+        line: true,
+    },
+    RowSpec {
+        id: RowId::Hotkey(2),
+        title: "Abrir Ajustes",
+        desc: "Trae esta ventana al frente.",
+        keywords: "atajo teclado tecla combinacion",
+        line: true,
+    },
+    RowSpec {
+        id: RowId::Hotkey(3),
+        title: "Mostrar en la barra de tareas",
+        desc: "Cambia entre la tira y el widget flotante.",
+        keywords: "atajo teclado tecla combinacion",
+        line: false,
+    },
     // Permisos
     RowSpec {
         id: RowId::Usage,
@@ -279,6 +356,7 @@ enum FocusId {
     Nav(usize),
     Row(RowId),
     Hex,
+    NewVersion,
     Close,
 }
 
@@ -286,11 +364,12 @@ enum FocusId {
 enum HitTarget {
     SearchBox,
     Nav(usize),
+    NewVersion,
     Close,
     StyleSeg(usize),
     ThemeBtn,
     FontBtn,
-    OpacitySlider,
+    Slider(RowId),
     ResetBtn,
     ColorSeg(usize),
     Wheel,
@@ -299,6 +378,8 @@ enum HitTarget {
     SaveFavBtn,
     FavCell(usize),
     Toggle(RowId),
+    HotkeyBox(usize),
+    HotkeyClear(usize),
     RevokeBtn,
     ScrollThumb,
     ScrollTrack,
@@ -306,7 +387,7 @@ enum HitTarget {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum DragTarget {
-    OpacitySlider,
+    Slider(RowId),
     Wheel,
     Bright,
     Scroll { grab_offset: f32 },
@@ -321,7 +402,7 @@ enum AnimKey {
     Nav,
     Style,
     ColorTarget,
-    Opacity,
+    Slider(RowId),
 }
 
 // Acciones que disparan cambios de app o diálogos modales: siempre se ejecutan fuera de cualquier borrow de UI.
@@ -341,6 +422,12 @@ enum Action {
     ToggleShowClaude(bool),
     ToggleShowGemini(bool),
     ToggleStartup(bool),
+    ToggleNotify(bool),
+    ChangeNotifyAt(usize, u8),
+    ToggleCheckUpdates(bool),
+    OpenReleases,
+    StartCapture(usize),
+    ClearHotkey(usize),
     ToggleAccount(bool),
     TogglePlan(bool),
     ToggleGemini(bool),
@@ -443,7 +530,8 @@ struct Layout {
     search_box: Rect,
     search_edit: Rect,
     nav_groups: Vec<(&'static str, Rect)>,
-    nav_rects: [Rect; 4],
+    nav_rects: [Rect; NAV_ITEMS.len()],
+    new_version_rect: Option<Rect>,
     brand_rect: Rect,
     close_btn: Rect,
     blocks: Vec<Block>,
@@ -452,7 +540,7 @@ struct Layout {
     hex_edit: Option<Rect>,
     wheel_rect: Option<Rect>,
     bright_rect: Option<Rect>,
-    opacity_slider: Option<Rect>,
+    sliders: Vec<(RowId, Rect)>,
     fav_cells: Vec<(Rect, String)>,
     content_h: f32,
     max_scroll: f32,
@@ -513,15 +601,48 @@ fn color_or(settings: &Settings, key: &str) -> Color {
         .unwrap_or(Color::BLACK)
 }
 
-fn opacity_step(opacity: f64) -> i32 {
-    ((1.0 - opacity) * 10.0).round().clamp(0.0, 7.0) as i32
+fn slider_max(id: RowId) -> i32 {
+    match id {
+        RowId::Opacity => 7,
+        RowId::NotifyFirst | RowId::NotifySecond => 10,
+        _ => 1,
+    }
+}
+
+fn slider_step(id: RowId, s: &Settings) -> i32 {
+    match id {
+        RowId::Opacity => ((1.0 - s.opacity) * 10.0).round().clamp(0.0, 7.0) as i32,
+        RowId::NotifyFirst => ((s.notify_at[0] as i32 - 50) / 5).clamp(0, 10),
+        RowId::NotifySecond => ((s.notify_at[1] as i32 - 50) / 5).clamp(0, 10),
+        _ => 0,
+    }
+}
+
+fn slider_label(id: RowId, step: i32) -> String {
+    match id {
+        RowId::Opacity => format!("{} %", step * 10),
+        RowId::NotifyFirst | RowId::NotifySecond => format!("{} %", 50 + step * 5),
+        _ => String::new(),
+    }
+}
+
+fn slider_action(id: RowId, step: i32) -> Action {
+    match id {
+        RowId::Opacity => {
+            let op = ((1.0 - step as f64 / 10.0) * 10.0).round() / 10.0;
+            Action::ChangeOpacity(op)
+        }
+        RowId::NotifyFirst => Action::ChangeNotifyAt(0, (50 + step * 5) as u8),
+        RowId::NotifySecond => Action::ChangeNotifyAt(1, (50 + step * 5) as u8),
+        _ => Action::None,
+    }
 }
 
 fn row_ctrl_size(id: RowId, k: f32) -> (f32, f32) {
     match id {
         RowId::Style => (px(6.0, k) + px(96.0, k) * 2.0, px(36.0, k)),
-        RowId::Theme | RowId::Font => (px(240.0, k), px(36.0, k)),
-        RowId::Opacity => (px(240.0, k), px(26.0, k)),
+        RowId::Theme | RowId::Font | RowId::Hotkey(_) => (px(240.0, k), px(36.0, k)),
+        RowId::Opacity | RowId::NotifyFirst | RowId::NotifySecond => (px(240.0, k), px(26.0, k)),
         RowId::ResetLook => (px(150.0, k), px(36.0, k)),
         RowId::ColorTarget => (px(6.0, k) + px(100.0, k) * 3.0, px(36.0, k)),
         RowId::Favorites => (px(170.0, k), px(36.0, k)),
@@ -531,6 +652,8 @@ fn row_ctrl_size(id: RowId, k: f32) -> (f32, f32) {
         | RowId::ShowClaude
         | RowId::ShowGemini
         | RowId::Startup
+        | RowId::Notify
+        | RowId::CheckUpdates
         | RowId::Usage
         | RowId::Account
         | RowId::Plan
@@ -539,6 +662,7 @@ fn row_ctrl_size(id: RowId, k: f32) -> (f32, f32) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compute_layout(
     measure_canvas: &Canvas<'_>,
     fonts: &Fonts,
@@ -549,6 +673,7 @@ fn compute_layout(
     query: &str,
     settings: &Settings,
     scroll_y: f32,
+    new_version: bool,
 ) -> Layout {
     let k = scale;
     let side_w = px(SIDE_W, k);
@@ -612,6 +737,17 @@ fn compute_layout(
         item_w - px(8.0, k),
         brand_h,
     );
+    if new_version {
+        let nv_h = measure_canvas.measure(NEW_VERSION_LABEL, &fonts.small).1 + px(6.0, k);
+        let nv_rect = Rect::new(
+            lo.brand_rect.x,
+            lo.brand_rect.y - px(4.0, k) - nv_h,
+            lo.brand_rect.w,
+            nv_h,
+        );
+        lo.new_version_rect = Some(nv_rect);
+        lo.hits.push((nv_rect, HitTarget::NewVersion));
+    }
     lo.close_btn = close_btn;
     lo.hits.push((close_btn, HitTarget::Close));
 
@@ -719,7 +855,7 @@ fn compute_layout(
             protos.push(Proto::Text(TextKind::Empty, msg, pt, pt + th + px(8.0, k)));
         }
     } else {
-        match page.min(3) {
+        match page.min(NAV_ITEMS.len() - 1) {
             0 => {
                 push_header(&mut protos, "Apariencia".to_string());
                 push_row(&mut protos, RowId::Style);
@@ -745,6 +881,20 @@ fn compute_layout(
                 push_row(&mut protos, RowId::ShowGemini);
                 push_group(&mut protos, "Inicio");
                 push_row(&mut protos, RowId::Startup);
+            }
+            3 => {
+                push_header(&mut protos, "Avisos".to_string());
+                push_row(&mut protos, RowId::Notify);
+                push_row(&mut protos, RowId::NotifyFirst);
+                push_row(&mut protos, RowId::NotifySecond);
+                push_group(&mut protos, "Versiones");
+                push_row(&mut protos, RowId::CheckUpdates);
+            }
+            4 => {
+                push_header(&mut protos, "Atajos".to_string());
+                for i in 0..hotkeys::COUNT {
+                    push_row(&mut protos, RowId::Hotkey(i));
+                }
             }
             _ => {
                 push_header(&mut protos, "Permisos".to_string());
@@ -824,15 +974,15 @@ fn compute_layout(
                         }
                         RowId::Theme => lo.hits.push((ctrl_rect, HitTarget::ThemeBtn)),
                         RowId::Font => lo.hits.push((ctrl_rect, HitTarget::FontBtn)),
-                        RowId::Opacity => {
+                        RowId::Opacity | RowId::NotifyFirst | RowId::NotifySecond => {
                             let slider = Rect::new(
                                 ctrl_rect.x,
                                 ctrl_rect.y,
                                 px(180.0, k),
                                 ctrl_rect.h,
                             );
-                            lo.opacity_slider = Some(slider);
-                            lo.hits.push((slider, HitTarget::OpacitySlider));
+                            lo.sliders.push((id, slider));
+                            lo.hits.push((slider, HitTarget::Slider(id)));
                         }
                         RowId::ResetLook => lo.hits.push((ctrl_rect, HitTarget::ResetBtn)),
                         RowId::ColorTarget => {
@@ -854,10 +1004,21 @@ fn compute_layout(
                         | RowId::ShowClaude
                         | RowId::ShowGemini
                         | RowId::Startup
+                        | RowId::Notify
+                        | RowId::CheckUpdates
                         | RowId::Account
                         | RowId::Plan
                         | RowId::Gemini => lo.hits.push((ctrl_rect, HitTarget::Toggle(id))),
                         RowId::Usage => {}
+                        RowId::Hotkey(i) => {
+                            if settings.hotkeys[i].is_some() {
+                                lo.hits.push((
+                                    hotkey_clear_rect(ctrl_rect, k),
+                                    HitTarget::HotkeyClear(i),
+                                ));
+                            }
+                            lo.hits.push((ctrl_rect, HitTarget::HotkeyBox(i)));
+                        }
                         RowId::Revoke => lo.hits.push((ctrl_rect, HitTarget::RevokeBtn)),
                     }
                 }
@@ -977,6 +1138,9 @@ fn compute_layout(
         }
     }
 
+    if lo.new_version_rect.is_some() {
+        lo.tab_order.push((FocusId::NewVersion, None));
+    }
     // Cerrar va al final del orden de tabulación.
     lo.tab_order.push((FocusId::Close, None));
 
@@ -1009,6 +1173,11 @@ fn compute_layout(
 
 fn intersects_y(r: Rect, clip: Rect) -> bool {
     r.bottom() > clip.y && r.y < clip.bottom()
+}
+
+fn hotkey_clear_rect(ctrl_rect: Rect, k: f32) -> Rect {
+    let w = px(36.0, k);
+    Rect::new(ctrl_rect.right() - w, ctrl_rect.y, w, ctrl_rect.h)
 }
 
 // --- Rueda de color cacheada ---
@@ -1055,6 +1224,8 @@ struct PaintArgs<'a> {
     focus: Option<FocusId>,
     show_focus_ring: bool,
     draw_edit_text: bool,
+    capture: Option<usize>,
+    capture_msg: Option<&'a str>,
 }
 
 fn lerp_rect(a: Rect, b: Rect, t: f32) -> Rect {
@@ -1141,7 +1312,7 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
     } else {
         None
     };
-    let mut nav_active = [0.0f32; 4];
+    let mut nav_active = [0.0f32; NAV_ITEMS.len()];
     for (i, slot) in nav_active.iter_mut().enumerate() {
         let active_t = nav_pos.map_or(0.0, |pos| (1.0 - (pos - i as f32).abs()).max(0.0));
         *slot = active_t;
@@ -1188,6 +1359,25 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
     }
 
     // Pie de barra lateral
+    if let Some(r) = lo.new_version_rect {
+        let hover_t = anim_hover(an, a, HitTarget::NewVersion);
+        let col = Color::mix(C_ACCENT, C_TEXT, 0.45 * hover_t);
+        c.text(
+            NEW_VERSION_LABEL,
+            &f.small,
+            col,
+            r,
+            Align::Near,
+            Align::Center,
+        );
+        if a.show_focus_ring && a.focus == Some(FocusId::NewVersion) {
+            draw_focus_ring(
+                c,
+                Rect::new(r.x - px(4.0, k), r.y, r.w + px(8.0, k), r.h),
+                px(6.0, k),
+            );
+        }
+    }
     c.text(
         APP_VERSION_LABEL,
         &f.small,
@@ -1266,10 +1456,22 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
                     Align::Near,
                 );
                 let desc_y = rect.y + *top_pad + *title_h + px(3.0, k);
+                let (desc_text, desc_col) = match *id {
+                    RowId::Hotkey(i) if a.capture == Some(i) => match a.capture_msg {
+                        Some(msg) => (msg, C_ERROR),
+                        None => ("Esc cancela. Supr quita el atajo.", C_MUTED),
+                    },
+                    RowId::Hotkey(i)
+                        if a.settings.hotkeys[i].is_some() && hotkeys::failed(i) =>
+                    {
+                        ("No funciona: la usa otro programa.", C_ERROR)
+                    }
+                    _ => (spec.desc, C_MUTED),
+                };
                 c.text_wrapped(
-                    spec.desc,
+                    desc_text,
                     &f.desc,
-                    C_MUTED,
+                    desc_col,
                     Rect::new(rect.x, desc_y, *text_w, (rect.bottom() - desc_y).max(0.0)),
                     Align::Near,
                     Align::Near,
@@ -1344,13 +1546,13 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
                             focused,
                         );
                     }
-                    RowId::Opacity => {
-                        let step = opacity_step(a.settings.opacity);
-                        let anim_step = an.value(AnimKey::Opacity, step as f32, FAST_MS);
+                    RowId::Opacity | RowId::NotifyFirst | RowId::NotifySecond => {
+                        let step = slider_step(*id, a.settings);
+                        let anim_step = an.value(AnimKey::Slider(*id), step as f32, FAST_MS);
                         let slider_r =
                             Rect::new(ctrl_rect.x, ctrl_rect.y, px(180.0, k), ctrl_rect.h);
-                        draw_slider(c, slider_r, anim_step, 7, k, focused);
-                        let pct = format!("{} %", step * 10);
+                        draw_slider(c, slider_r, anim_step, slider_max(*id), k, focused);
+                        let pct = slider_label(*id, step);
                         c.text(
                             &pct,
                             &f.body,
@@ -1432,6 +1634,8 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
                     | RowId::ShowClaude
                     | RowId::ShowGemini
                     | RowId::Startup
+                    | RowId::Notify
+                    | RowId::CheckUpdates
                     | RowId::Account
                     | RowId::Plan
                     | RowId::Gemini => {
@@ -1442,6 +1646,8 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
                             RowId::ShowClaude => a.settings.show_claude,
                             RowId::ShowGemini => a.settings.show_gemini,
                             RowId::Startup => a.startup,
+                            RowId::Notify => a.settings.notify,
+                            RowId::CheckUpdates => a.settings.check_updates,
                             RowId::Account => a.consent.account,
                             RowId::Plan => a.consent.plan,
                             RowId::Gemini => a.consent.gemini,
@@ -1450,6 +1656,28 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
                         let t = an.value(AnimKey::Toggle(*id), if on { 1.0 } else { 0.0 }, MOVE_MS);
                         let hover_t = anim_hover(an, a, HitTarget::Toggle(*id));
                         draw_toggle(c, *ctrl_rect, t, true, hover_t, k, focused);
+                    }
+                    RowId::Hotkey(i) => {
+                        let capturing = a.capture == Some(i);
+                        let hk = a.settings.hotkeys[i];
+                        let box_hover = anim_hover(an, a, HitTarget::HotkeyBox(i));
+                        let clear_hover = if hk.is_some() && !capturing {
+                            anim_hover(an, a, HitTarget::HotkeyClear(i))
+                        } else {
+                            0.0
+                        };
+                        draw_hotkey_box(
+                            c,
+                            *ctrl_rect,
+                            hk,
+                            capturing,
+                            &f.body,
+                            &f.glyph,
+                            k,
+                            box_hover,
+                            clear_hover,
+                            focused,
+                        );
                     }
                     RowId::Revoke => {
                         let hover_t = anim_hover(an, a, HitTarget::RevokeBtn);
@@ -1981,6 +2209,71 @@ fn draw_button(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn draw_hotkey_box(
+    c: &mut Canvas<'_>,
+    r: Rect,
+    hk: Option<Hotkey>,
+    capturing: bool,
+    font: &Font,
+    glyph_font: &Font,
+    k: f32,
+    hover_t: f32,
+    clear_hover_t: f32,
+    focused: bool,
+) {
+    let border = if capturing { C_ACCENT } else { C_LINE };
+    let fill = if capturing {
+        C_CTRL
+    } else {
+        Color::mix(C_CTRL, C_HOVER, hover_t)
+    };
+    c.fill_round(
+        Rect::new(r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0),
+        px(8.0, k),
+        fill,
+        Some(border),
+    );
+    let show_clear = hk.is_some() && !capturing;
+    let right_pad = if show_clear {
+        px(46.0, k)
+    } else {
+        px(28.0, k)
+    };
+    let avail = (r.w - right_pad).max(px(16.0, k));
+    let (label, tc) = if capturing {
+        ("Pulsa la combinación".to_string(), C_TEXT)
+    } else if let Some(h) = hk {
+        (h.to_string(), C_TEXT)
+    } else {
+        ("Sin atajo".to_string(), C_MUTED)
+    };
+    let shown = fit_ellipsis(c, &label, font, avail);
+    c.text(
+        &shown,
+        font,
+        tc,
+        Rect::new(r.x + px(14.0, k), r.y, avail, r.h),
+        Align::Near,
+        Align::Center,
+    );
+    if show_clear {
+        let cr = hotkey_clear_rect(r, k);
+        let gy = px(GLYPH_Y_OFF, k);
+        c.text(
+            G_CLEAR,
+            glyph_font,
+            Color::mix(C_MUTED, C_TEXT, clear_hover_t),
+            Rect::new(cr.x, cr.y + gy, cr.w, cr.h),
+            Align::Center,
+            Align::Center,
+        );
+    }
+    if capturing || focused {
+        draw_focus_ring(c, r, px(8.0, k));
+    }
+}
+
 /// Recorta con puntos suspensivos para que textos largos (p. ej. nombres de fuente) no pisen el icono derecho.
 fn fit_ellipsis(c: &Canvas<'_>, text: &str, font: &Font, max_w: f32) -> String {
     if c.measure(text, font).0 <= max_w {
@@ -2084,6 +2377,8 @@ struct SettingsWin {
     font_hex_gdi: GdiFont,
     anims: Anims<AnimKey>,
     anim_timer: bool,
+    capture: Option<usize>,
+    capture_msg: Option<String>,
 }
 
 impl SettingsWin {
@@ -2113,6 +2408,7 @@ impl SettingsWin {
                 "",
                 &settings,
                 0.0,
+                version::available(),
             )
         };
         Self {
@@ -2143,6 +2439,8 @@ impl SettingsWin {
             font_hex_gdi: GdiFont::new("Consolas", 10.0, scale),
             anims: Anims::new(),
             anim_timer: false,
+            capture: None,
+            capture_msg: None,
         }
     }
 
@@ -2168,6 +2466,7 @@ impl SettingsWin {
                 &self.query,
                 settings,
                 self.scroll_y,
+                version::available(),
             )
         };
         self.scroll_y = self.scroll_y.clamp(0.0, lo.max_scroll);
@@ -2176,6 +2475,9 @@ impl SettingsWin {
 
     fn hit_test(&self, x: f32, y: f32) -> Option<HitTarget> {
         for &(r, target) in &self.layout.hits {
+            if matches!(target, HitTarget::HotkeyClear(i) if self.capture == Some(i)) {
+                continue;
+            }
             if r.contains(x, y) {
                 return Some(target);
             }
@@ -2226,6 +2528,8 @@ impl SettingsWin {
             focus: self.focus,
             show_focus_ring: self.show_focus_ring,
             draw_edit_text: false,
+            capture: self.capture,
+            capture_msg: self.capture_msg.as_deref(),
         };
         paint_all(&mut canvas, &args, &mut self.anims);
         drop(canvas);
@@ -2436,7 +2740,7 @@ pub fn render_page(page: usize, scale: f32) -> Bitmap {
     } else {
         1.0
     };
-    let p = page.min(3);
+    let p = page.min(NAV_ITEMS.len() - 1);
     let settings = app::settings();
     let consent = app::consent();
     let startup = Startup::is_enabled();
@@ -2459,6 +2763,7 @@ pub fn render_page(page: usize, scale: f32) -> Bitmap {
             "",
             &settings,
             0.0,
+            version::available(),
         );
         let args = PaintArgs {
             layout: &layout,
@@ -2477,6 +2782,8 @@ pub fn render_page(page: usize, scale: f32) -> Bitmap {
             focus: None,
             show_focus_ring: false,
             draw_edit_text: true,
+            capture: None,
+            capture_msg: None,
         };
         let mut anims = Anims::new();
         anims.begin(Instant::now(), false);
@@ -2621,6 +2928,54 @@ fn run_action(hwnd: HWND, action: Action) {
             with_win(|w| w.startup = actual);
             invalidate(hwnd);
         }
+        Action::ToggleNotify(v) => {
+            app::change(|s| s.notify = v);
+        }
+        Action::ChangeNotifyAt(i, v) => {
+            app::change(|s| s.notify_at[i] = v);
+        }
+        Action::ToggleCheckUpdates(v) => {
+            app::change(|s| s.check_updates = v);
+            if v {
+                crate::request_refresh(false);
+            }
+        }
+        Action::OpenReleases => {
+            let verb = wide_str(OsStr::new("open"));
+            let url = wide_str(OsStr::new(version::RELEASES_URL));
+            unsafe {
+                ShellExecuteW(
+                    hwnd,
+                    verb.as_ptr(),
+                    url.as_ptr(),
+                    ptr::null(),
+                    ptr::null(),
+                    SW_SHOWNORMAL,
+                );
+            }
+        }
+        Action::StartCapture(i) => {
+            unsafe {
+                SetFocus(hwnd);
+            }
+            widget::suspend_hotkeys();
+            with_win(|w| {
+                w.capture = Some(i);
+                w.capture_msg = None;
+                w.focus = Some(FocusId::Row(RowId::Hotkey(i)));
+            });
+            invalidate(hwnd);
+        }
+        Action::ClearHotkey(i) => {
+            let had = app::settings().hotkeys[i].is_some();
+            if had {
+                app::change(|s| s.hotkeys[i] = None);
+            }
+            if !end_capture(hwnd) && had {
+                widget::apply_hotkeys();
+                invalidate(hwnd);
+            }
+        }
         Action::ToggleAccount(v) => {
             let mut c = app::consent();
             c.account = v;
@@ -2681,7 +3036,7 @@ fn run_action(hwnd: HWND, action: Action) {
             let settings = app::settings();
             with_win(|w| {
                 w.query.clear();
-                w.page = p.min(3);
+                w.page = p.min(NAV_ITEMS.len() - 1);
                 w.scroll_y = 0.0;
                 if w.page == 2 {
                     w.startup = Startup::is_enabled();
@@ -2844,6 +3199,149 @@ fn apply_hex_from_edit(hwnd: HWND) {
     }
 }
 
+// --- Captura de atajos ---
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CaptureOutcome {
+    Accept(Hotkey),
+    Error(String),
+}
+
+/// Decide, a partir de la tecla pulsada y los atajos actuales, si se acepta o qué error mostrar.
+fn evaluate_capture(
+    idx: usize,
+    mods: u32,
+    vk: u16,
+    current: &[Option<Hotkey>; hotkeys::COUNT],
+) -> CaptureOutcome {
+    let hk = match Hotkey::check(mods, vk) {
+        Ok(h) => h,
+        Err(e) => return CaptureOutcome::Error(e.message().to_string()),
+    };
+    for (other, &existing) in current.iter().enumerate() {
+        if other != idx && existing == Some(hk) {
+            let title = row_spec(RowId::Hotkey(other)).title;
+            return CaptureOutcome::Error(format!("Ya la usas en «{}».", title));
+        }
+    }
+    CaptureOutcome::Accept(hk)
+}
+
+/// Termina la captura si estaba activa, vuelve a registrar atajos y repinta si `hwnd` no es nulo.
+fn end_capture(hwnd: HWND) -> bool {
+    let had = UI.with(|cell| {
+        let mut borrow = cell.borrow_mut();
+        let Some(w) = borrow.as_mut() else {
+            return false;
+        };
+        if w.capture.take().is_some() {
+            w.capture_msg = None;
+            true
+        } else {
+            false
+        }
+    });
+    if had {
+        widget::apply_hotkeys();
+        if !hwnd.is_null() {
+            invalidate(hwnd);
+        }
+    }
+    had
+}
+
+fn current_mods() -> (u32, bool) {
+    let down = |vk: u16| unsafe { GetKeyState(vk as i32) < 0 };
+    let mut mods = 0u32;
+    if down(VK_CONTROL) {
+        mods |= MOD_CONTROL;
+    }
+    if down(VK_MENU) {
+        mods |= MOD_ALT;
+    }
+    if down(VK_SHIFT) {
+        mods |= MOD_SHIFT;
+    }
+    let win = down(VK_LWIN) || down(VK_RWIN);
+    (mods, win)
+}
+
+fn is_modifier_vk(vk: u16) -> bool {
+    matches!(
+        vk,
+        VK_CONTROL
+            | VK_LCONTROL
+            | VK_RCONTROL
+            | VK_MENU
+            | VK_LMENU
+            | VK_RMENU
+            | VK_SHIFT
+            | VK_LSHIFT
+            | VK_RSHIFT
+            | VK_LWIN
+            | VK_RWIN
+    )
+}
+
+/// Atiende teclas mientras se captura un atajo; devuelve Some(LRESULT) si consumió el mensaje.
+fn handle_capture_key(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+    let idx = UI.with(|cell| cell.borrow().as_ref().and_then(|w| w.capture))?;
+    // Ignora auto-repetición (bit 30 de lParam).
+    if (lparam & (1 << 30)) != 0 {
+        return Some(0);
+    }
+    let vk = (wparam & 0xFFFF) as u16;
+    let (mods, win) = current_mods();
+
+    if vk == VK_ESCAPE && mods == 0 && !win {
+        end_capture(hwnd);
+        return Some(0);
+    }
+    if vk == VK_TAB && (mods & (MOD_CONTROL | MOD_ALT)) == 0 && !win {
+        end_capture(hwnd);
+        handle_tab(hwnd, (mods & MOD_SHIFT) != 0);
+        return Some(0);
+    }
+    if (vk == VK_DELETE || vk == VK_BACK) && mods == 0 && !win {
+        run_action(hwnd, Action::ClearHotkey(idx));
+        return Some(0);
+    }
+    if is_modifier_vk(vk) {
+        return Some(0);
+    }
+    // Alt+F4 y Alt+Espacio pasan a DefWindowProcW como siempre.
+    if mods == MOD_ALT && !win && (vk == VK_F4 || vk == VK_SPACE) {
+        return Some(unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) });
+    }
+    if win {
+        with_win(|w| {
+            w.capture_msg = Some("Las combinaciones con Win son de Windows.".to_string());
+        });
+        invalidate(hwnd);
+        return Some(0);
+    }
+
+    let current = app::settings().hotkeys;
+    match evaluate_capture(idx, mods, vk, &current) {
+        CaptureOutcome::Error(err) => {
+            with_win(|w| w.capture_msg = Some(err));
+            invalidate(hwnd);
+        }
+        CaptureOutcome::Accept(hk) => {
+            if hotkeys::is_free(hwnd, hk) {
+                app::change(|s| s.hotkeys[idx] = Some(hk));
+                end_capture(hwnd);
+            } else {
+                with_win(|w| {
+                    w.capture_msg = Some("Ya la usa otro programa. Prueba con otra.".to_string());
+                });
+                invalidate(hwnd);
+            }
+        }
+    }
+    Some(0)
+}
+
 // --- Lógica de teclado y ratón ---
 
 fn handle_escape(hwnd: HWND) {
@@ -2917,10 +3415,18 @@ fn handle_keydown(hwnd: HWND, vk: u16) {
                 };
                 match f {
                     FocusId::Nav(i) => Action::ClearSearchAndSelect(i),
+                    FocusId::NewVersion => Action::OpenReleases,
                     FocusId::Close => Action::CloseWindow,
                     FocusId::Row(id) => activate_row_key(w, id, &settings, &consent),
                     _ => Action::None,
                 }
+            });
+            run_action(hwnd, act);
+        }
+        VK_DELETE | VK_BACK => {
+            let act = UI.with(|cell| match cell.borrow().as_ref().and_then(|w| w.focus) {
+                Some(FocusId::Row(RowId::Hotkey(i))) => Action::ClearHotkey(i),
+                _ => Action::None,
             });
             run_action(hwnd, act);
         }
@@ -2955,14 +3461,15 @@ fn handle_keydown(hwnd: HWND, vk: u16) {
                             (false, Action::None)
                         }
                     }
-                    Some(FocusId::Row(RowId::Opacity)) => {
-                        let cur = opacity_step(settings.opacity);
-                        let next = (cur + delta).clamp(0, 7);
+                    Some(FocusId::Row(
+                        id @ (RowId::Opacity | RowId::NotifyFirst | RowId::NotifySecond),
+                    )) => {
+                        let cur = slider_step(id, &settings);
+                        let next = (cur + delta).clamp(0, slider_max(id));
                         let act = if next == cur {
                             Action::None
                         } else {
-                            let op = ((1.0 - next as f64 / 10.0) * 10.0).round() / 10.0;
-                            Action::ChangeOpacity(op)
+                            slider_action(id, next)
                         };
                         (false, act)
                     }
@@ -3025,6 +3532,9 @@ fn activate_row_key(w: &SettingsWin, id: RowId, settings: &Settings, consent: &C
         RowId::ShowClaude => Action::ToggleShowClaude(!settings.show_claude),
         RowId::ShowGemini => Action::ToggleShowGemini(!settings.show_gemini),
         RowId::Startup => Action::ToggleStartup(!w.startup),
+        RowId::Notify => Action::ToggleNotify(!settings.notify),
+        RowId::CheckUpdates => Action::ToggleCheckUpdates(!settings.check_updates),
+        RowId::Hotkey(i) => Action::StartCapture(i),
         RowId::Account => Action::ToggleAccount(!consent.account),
         RowId::Plan => Action::TogglePlan(!consent.plan),
         RowId::Gemini => Action::ToggleGemini(!consent.gemini),
@@ -3042,14 +3552,13 @@ fn find_row_ctrl_rect(lo: &Layout, target: RowId) -> Option<Rect> {
 
 fn update_drag(w: &mut SettingsWin, x: f32, y: f32, settings: &Settings) -> Action {
     match w.drag {
-        Some(DragTarget::OpacitySlider) => {
-            if let Some(sr) = w.layout.opacity_slider {
+        Some(DragTarget::Slider(id)) => {
+            if let Some(&(_, sr)) = w.layout.sliders.iter().find(|&&(r, _)| r == id) {
                 let pad = px(9.0, w.scale);
                 let frac = ((x - (sr.x + pad)) / (sr.w - 2.0 * pad).max(1.0)).clamp(0.0, 1.0);
-                let step = (frac * 7.0).round() as i32;
-                let op = ((1.0 - step as f64 / 10.0) * 10.0).round() / 10.0;
-                if (op - settings.opacity).abs() > 0.01 {
-                    return Action::ChangeOpacity(op);
+                let step = (frac * slider_max(id) as f32).round() as i32;
+                if step != slider_step(id, settings) {
+                    return slider_action(id, step);
                 }
             }
             Action::None
@@ -3099,7 +3608,7 @@ fn update_drag(w: &mut SettingsWin, x: f32, y: f32, settings: &Settings) -> Acti
     }
 }
 
-fn handle_lbutton_down(hwnd: HWND, x: f32, y: f32) {
+fn handle_lbutton_down(hwnd: HWND, x: f32, y: f32, prev_cap: Option<usize>) {
     // Antes de cambiar el color editado, la caja hex pierde el foco: EN_KILLFOCUS aplica su texto con el índice anterior.
     let focus = unsafe { GetFocus() };
     if !focus.is_null() && UI.with(|cell| cell.borrow().as_ref().is_some_and(|w| w.hex_hwnd == focus)) {
@@ -3132,6 +3641,12 @@ fn handle_lbutton_down(hwnd: HWND, x: f32, y: f32) {
                 w.focus = Some(FocusId::Nav(i));
                 (false, None, true, false, false, false, Action::ClearSearchAndSelect(i))
             }
+            Some(HitTarget::NewVersion) => {
+                w.focus = Some(FocusId::NewVersion);
+                w.hover = Some(HitTarget::NewVersion);
+                w.drag = Some(DragTarget::Press(HitTarget::NewVersion));
+                (true, None, true, false, false, true, Action::None)
+            }
             Some(HitTarget::Close) => {
                 w.focus = Some(FocusId::Close);
                 w.hover = Some(HitTarget::Close);
@@ -3159,9 +3674,9 @@ fn handle_lbutton_down(hwnd: HWND, x: f32, y: f32) {
                 w.focus = Some(FocusId::Row(RowId::Font));
                 (false, None, true, false, false, false, Action::PickFont)
             }
-            Some(HitTarget::OpacitySlider) => {
-                w.focus = Some(FocusId::Row(RowId::Opacity));
-                w.drag = Some(DragTarget::OpacitySlider);
+            Some(HitTarget::Slider(id)) => {
+                w.focus = Some(FocusId::Row(id));
+                w.drag = Some(DragTarget::Slider(id));
                 let act = update_drag(w, x, y, &settings);
                 (true, None, true, false, false, false, act)
             }
@@ -3207,6 +3722,14 @@ fn handle_lbutton_down(hwnd: HWND, x: f32, y: f32) {
                 w.focus = Some(FocusId::Row(id));
                 let act = activate_row_key(w, id, &settings, &consent);
                 (false, None, true, false, false, false, act)
+            }
+            Some(HitTarget::HotkeyClear(i)) if prev_cap != Some(i) => {
+                w.focus = Some(FocusId::Row(RowId::Hotkey(i)));
+                (false, None, true, false, false, false, Action::ClearHotkey(i))
+            }
+            Some(HitTarget::HotkeyBox(i) | HitTarget::HotkeyClear(i)) => {
+                w.focus = Some(FocusId::Row(RowId::Hotkey(i)));
+                (false, None, false, false, false, false, Action::StartCapture(i))
             }
             Some(HitTarget::RevokeBtn) => {
                 w.focus = Some(FocusId::Row(RowId::Revoke));
@@ -3556,9 +4079,15 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_LBUTTONDOWN => {
+            let prev_cap = UI.with(|cell| cell.borrow().as_ref().and_then(|w| w.capture));
+            end_capture(hwnd);
             let (x, y) = unpack_xy(lparam);
-            handle_lbutton_down(hwnd, x, y);
+            handle_lbutton_down(hwnd, x, y, prev_cap);
             0
+        }
+        WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
+            end_capture(hwnd);
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_MOUSEMOVE => {
             let (x, y) = unpack_xy(lparam);
@@ -3580,6 +4109,7 @@ unsafe extern "system" fn wnd_proc(
                     let act = if hit == Some(target) {
                         match target {
                             HitTarget::Close => Action::CloseWindow,
+                            HitTarget::NewVersion => Action::OpenReleases,
                             HitTarget::ResetBtn => Action::ResetLook,
                             HitTarget::SaveFavBtn => Action::SaveFav,
                             HitTarget::RevokeBtn => Action::Revoke,
@@ -3674,9 +4204,27 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_MENUCHAR => menu::on_menu_char(wparam, lparam)
             .unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam)),
-        WM_KEYDOWN => {
-            handle_keydown(hwnd, (wparam & 0xFFFF) as u16);
-            0
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            if let Some(res) = handle_capture_key(hwnd, msg, wparam, lparam) {
+                return res;
+            }
+            if msg == WM_KEYDOWN {
+                handle_keydown(hwnd, (wparam & 0xFFFF) as u16);
+                0
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
+        WM_SYSCHAR => {
+            if (wparam & 0xFFFF) as u16 == VK_SPACE {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            } else {
+                0
+            }
+        }
+        WM_KILLFOCUS => {
+            end_capture(hwnd);
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_DPICHANGED => {
             let new_dpi = (wparam & 0xFFFF) as u32;
@@ -3689,6 +4237,7 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_NCDESTROY => {
             KillTimer(hwnd, TIMER_ANIM);
+            end_capture(ptr::null_mut());
             // Libera todo el estado y los handles GDI/GDI+ asociados a la ventana.
             UI.with(|cell| {
                 *cell.borrow_mut() = None;
@@ -3963,17 +4512,104 @@ mod tests {
         let fonts = Fonts::new(1.0, &settings.font);
         let mut scratch = Bitmap::new(920, 640);
         let canvas = scratch.canvas();
-        let lo = compute_layout(&canvas, &fonts, 1.0, 920.0, 640.0, 0, "a", &settings, 0.0);
+        let lo = compute_layout(&canvas, &fonts, 1.0, 920.0, 640.0, 0, "a", &settings, 0.0, false);
         assert!(lo.max_scroll > 0.0);
         assert!(lo.scroll_thumb.is_some());
     }
 
     #[test]
+    fn new_version_notice_layout_and_hits() {
+        let _token = gfx::Token::start().expect("GDI+ debe iniciar");
+        let settings = Settings::default();
+        let fonts = Fonts::new(1.0, &settings.font);
+        let mut scratch = Bitmap::new(920, 640);
+        let canvas = scratch.canvas();
+
+        let with_nv = compute_layout(
+            &canvas, &fonts, 1.0, 920.0, 640.0, 0, "", &settings, 0.0, true,
+        );
+        let nv_rect = with_nv
+            .hits
+            .iter()
+            .find_map(|&(r, t)| (t == HitTarget::NewVersion).then_some(r))
+            .expect("debe existir HitTarget::NewVersion");
+        let last_nav = with_nv.nav_rects[NAV_ITEMS.len() - 1];
+        assert!(
+            nv_rect.y >= last_nav.bottom(),
+            "el aviso de versión no debe pisar el último ítem de navegación"
+        );
+        assert!(
+            nv_rect.bottom() <= with_nv.brand_rect.y && nv_rect.bottom() <= with_nv.close_btn.y,
+            "el aviso de versión debe quedar sobre la versión y el botón Cerrar sin solaparse"
+        );
+        let nv_pos = with_nv
+            .tab_order
+            .iter()
+            .position(|(id, _)| *id == FocusId::NewVersion);
+        let close_pos = with_nv
+            .tab_order
+            .iter()
+            .position(|(id, _)| *id == FocusId::Close);
+        assert_eq!(nv_pos.map(|i| i + 1), close_pos);
+
+        let without_nv = compute_layout(
+            &canvas, &fonts, 1.0, 920.0, 640.0, 0, "", &settings, 0.0, false,
+        );
+        assert!(!without_nv.hits.iter().any(|&(_, t)| t == HitTarget::NewVersion));
+        assert!(!without_nv.tab_order.iter().any(|(id, _)| *id == FocusId::NewVersion));
+    }
+
+    #[test]
+    fn capture_evaluation_handles_valid_errors_and_duplicates() {
+        let f9 = Hotkey::parse("Ctrl+Alt+F9").unwrap();
+        let ctrl_shift_q = Hotkey::parse("Ctrl+Mayús+Q").unwrap();
+        let current = [Some(f9), None, Some(ctrl_shift_q), None];
+
+        // Acepta una combinación válida nueva o la misma de la fila que se edita.
+        assert_eq!(
+            evaluate_capture(1, MOD_ALT, b'Q' as u16, &current),
+            CaptureOutcome::Accept(Hotkey::parse("Alt+Q").unwrap())
+        );
+        assert_eq!(
+            evaluate_capture(0, MOD_CONTROL | MOD_ALT, f9.vk, &current),
+            CaptureOutcome::Accept(f9)
+        );
+
+        // Duplicado en otra acción muestra el título correspondiente.
+        assert_eq!(
+            evaluate_capture(1, f9.mods, f9.vk, &current),
+            CaptureOutcome::Error("Ya la usas en «Mostrar u ocultar el widget».".to_string())
+        );
+        assert_eq!(
+            evaluate_capture(3, ctrl_shift_q.mods, ctrl_shift_q.vk, &current),
+            CaptureOutcome::Error("Ya la usas en «Abrir Ajustes».".to_string())
+        );
+
+        // Errores de validación propagan su mensaje.
+        assert_eq!(
+            evaluate_capture(1, 0, b'Q' as u16, &current),
+            CaptureOutcome::Error("Agrega Ctrl o Alt a la combinación.".to_string())
+        );
+        assert_eq!(
+            evaluate_capture(1, MOD_CONTROL, b'C' as u16, &current),
+            CaptureOutcome::Error("Taparía atajos como Ctrl+C. Agrega Mayús.".to_string())
+        );
+        assert_eq!(
+            evaluate_capture(1, MOD_CONTROL | MOD_ALT, b'Q' as u16, &current),
+            CaptureOutcome::Error("Equivale a AltGr: no podrías escribir @ o €.".to_string())
+        );
+        assert_eq!(
+            evaluate_capture(1, MOD_CONTROL, VK_TAB, &current),
+            CaptureOutcome::Error("Esa tecla no sirve para un atajo.".to_string())
+        );
+    }
+
+    #[test]
     #[ignore]
-    fn capture_four_pages_to_png() {
+    fn capture_pages_to_png() {
         let _token = gfx::Token::start().expect("GDI+ debe iniciar");
         let out_dir = PathBuf::from("target/settings-captures");
-        let names = ["apariencia", "colores", "ventana", "permisos"];
+        let names = ["apariencia", "colores", "ventana", "avisos", "atajos", "permisos"];
         for (i, name) in names.iter().enumerate() {
             let bmp = render_page(i, 1.0);
             assert_eq!(bmp.width(), 920);
@@ -4008,7 +4644,7 @@ mod tests {
         let mut bmp = Bitmap::new(w, h);
         let layout0 = {
             let canvas = bmp.canvas();
-            compute_layout(&canvas, &fonts, k, w as f32, h as f32, 0, "", &settings, 0.0)
+            compute_layout(&canvas, &fonts, k, w as f32, h as f32, 0, "", &settings, 0.0, false)
         };
         let base0 = Instant::now();
         let mut an0 = Anims::new();
@@ -4032,6 +4668,8 @@ mod tests {
                 focus: None,
                 show_focus_ring: false,
                 draw_edit_text: true,
+                capture: None,
+                capture_msg: None,
             };
             an0.begin(base0, true);
             paint_all(&mut canvas, &init_args, &mut an0);
@@ -4059,6 +4697,8 @@ mod tests {
                     focus: None,
                     show_focus_ring: false,
                     draw_edit_text: true,
+                    capture: None,
+                    capture_msg: None,
                 };
                 an0.begin(t, true);
                 let t0 = Instant::now();
@@ -4076,7 +4716,7 @@ mod tests {
         settings2.taskbar = false;
         let layout2 = {
             let canvas = bmp.canvas();
-            compute_layout(&canvas, &fonts, k, w as f32, h as f32, 2, "", &settings2, 0.0)
+            compute_layout(&canvas, &fonts, k, w as f32, h as f32, 2, "", &settings2, 0.0, false)
         };
         let base2 = Instant::now();
         let mut an2 = Anims::new();
@@ -4099,6 +4739,8 @@ mod tests {
                 focus: None,
                 show_focus_ring: false,
                 draw_edit_text: true,
+                capture: None,
+                capture_msg: None,
             };
             an2.begin(base2, true);
             paint_all(&mut canvas, &init_args, &mut an2);
@@ -4126,6 +4768,8 @@ mod tests {
                     focus: None,
                     show_focus_ring: false,
                     draw_edit_text: true,
+                    capture: None,
+                    capture_msg: None,
                 };
                 an2.begin(t, true);
                 let t0 = Instant::now();

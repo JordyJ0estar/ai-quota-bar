@@ -12,6 +12,7 @@ use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, REG_BINARY, REG_SZ,
 };
 
+use crate::hotkeys::{self, Hotkey};
 use crate::util::{format_iso_utc, now_ms, wide_str, write_atomic};
 
 pub struct Paths {
@@ -125,6 +126,10 @@ pub struct Settings {
     pub taskbar: bool,
     pub show_claude: bool,
     pub show_gemini: bool,
+    pub notify: bool,
+    pub notify_at: [u8; 2],
+    pub check_updates: bool,
+    pub hotkeys: [Option<Hotkey>; hotkeys::COUNT],
     pub colors: HashMap<String, String>,
     pub favorites: Vec<String>,
 }
@@ -143,6 +148,10 @@ impl Default for Settings {
             taskbar: false,
             show_claude: true,
             show_gemini: true,
+            notify: true,
+            notify_at: [80, 95],
+            check_updates: true,
+            hotkeys: [None; hotkeys::COUNT],
             colors: HashMap::new(),
             favorites: Vec::new(),
         };
@@ -230,6 +239,29 @@ impl Settings {
             s.show_claude = true;
             s.show_gemini = true;
         }
+        if let Some(b) = obj.get("notify").and_then(|v| v.as_bool()) {
+            s.notify = b;
+        }
+        if let Some(arr) = obj.get("notifyAt").and_then(|v| v.as_array()) {
+            if arr.len() == 2 {
+                for (i, item) in arr.iter().enumerate() {
+                    if let Some(n) = valid_notify_level(item) {
+                        s.notify_at[i] = n;
+                    }
+                }
+            }
+        }
+        if let Some(b) = obj.get("checkUpdates").and_then(|v| v.as_bool()) {
+            s.check_updates = b;
+        }
+        if let Some(hk_obj) = obj.get("hotkeys").and_then(|v| v.as_object()) {
+            for (i, &k) in hotkeys::JSON_KEYS.iter().enumerate() {
+                s.hotkeys[i] = hk_obj
+                    .get(k)
+                    .and_then(|v| v.as_str())
+                    .and_then(Hotkey::parse);
+            }
+        }
         if let Some(arr) = obj.get("favorites").and_then(|v| v.as_array()) {
             let mut favs = Vec::new();
             for item in arr {
@@ -293,6 +325,23 @@ impl Settings {
         m.insert("taskbar".to_string(), Value::Bool(self.taskbar));
         m.insert("showClaude".to_string(), Value::Bool(self.show_claude));
         m.insert("showGemini".to_string(), Value::Bool(self.show_gemini));
+        m.insert("notify".to_string(), Value::Bool(self.notify));
+        m.insert(
+            "notifyAt".to_string(),
+            Value::Array(self.notify_at.iter().map(|&n| Value::from(n)).collect()),
+        );
+        m.insert("checkUpdates".to_string(), Value::Bool(self.check_updates));
+        let mut hk_map = Map::new();
+        for (&k, hk) in hotkeys::JSON_KEYS.iter().zip(self.hotkeys.iter()) {
+            hk_map.insert(
+                k.to_string(),
+                match hk {
+                    Some(h) => Value::String(h.to_string()),
+                    None => Value::Null,
+                },
+            );
+        }
+        m.insert("hotkeys".to_string(), Value::Object(hk_map));
         m.insert(
             "favorites".to_string(),
             Value::Array(
@@ -317,6 +366,15 @@ fn num_in_range(v: Option<&Value>, min: f64, max: f64, def: f64) -> f64 {
     match v.and_then(|x| x.as_f64()) {
         Some(n) if n.is_finite() && n >= min && n <= max => n,
         _ => def,
+    }
+}
+
+fn valid_notify_level(v: &Value) -> Option<u8> {
+    let n = v.as_u64()?;
+    if (50..=100).contains(&n) && n % 5 == 0 {
+        Some(n as u8)
+    } else {
+        None
     }
 }
 
@@ -383,13 +441,15 @@ impl Consent {
         write_atomic(&paths.file("consent.json"), &bytes)
     }
 
-    /// Sin permiso no queda nada derivado: permisos, las tres cachés y sus temporales fuera.
+    /// Sin permiso no queda nada derivado: permisos, cachés, avisos y sus temporales fuera.
     pub fn revoke(paths: &Paths) {
         for name in [
             "consent.json",
             "usage-cache.bin",
             "plan-cache.json",
             "gemini-cache.json",
+            "notices.json",
+            "version-check.json",
         ] {
             let _ = fs::remove_file(paths.file(name));
             let _ = fs::remove_file(paths.file(&format!("{}.tmp", name)));
@@ -572,5 +632,61 @@ mod tests {
         let s = Settings::load(&file);
         let _ = fs::remove_file(&file);
         assert!(s.show_claude && !s.show_gemini);
+    }
+
+    #[test]
+    fn notify_settings_round_trip_and_invalid_fallback() {
+        let file = std::env::temp_dir().join("aqb-notify-test-settings.json");
+        let mut s = Settings::default();
+        assert!(s.notify);
+        assert_eq!(s.notify_at, [80, 95]);
+        assert!(s.check_updates);
+        assert_eq!(s.hotkeys, [None; hotkeys::COUNT]);
+
+        s.notify = false;
+        s.notify_at = [70, 90];
+        s.check_updates = false;
+        s.hotkeys = [
+            Hotkey::parse("Ctrl+Alt+F9"),
+            None,
+            Hotkey::parse("Ctrl+Mayús+Q"),
+            Hotkey::parse("Alt+Num 5"),
+        ];
+        s.save(&file).unwrap();
+        let loaded = Settings::load(&file);
+        assert!(!loaded.notify);
+        assert_eq!(loaded.notify_at, [70, 90]);
+        assert!(!loaded.check_updates);
+        assert_eq!(loaded.hotkeys, s.hotkeys);
+
+        // Atajos inválidos o nulos en JSON cargan como None sin descartar los válidos.
+        fs::write(
+            &file,
+            r#"{"hotkeys": {"toggle": "Ctrl+Alt+Q", "refresh": "Alt+F4", "settings": "Mayús+F9", "taskbar": null}}"#,
+        )
+        .unwrap();
+        let hk_partial = Settings::load(&file);
+        assert_eq!(
+            hk_partial.hotkeys,
+            [None, None, Hotkey::parse("Mayús+F9"), None]
+        );
+
+        // Un nivel inválido mantiene su defecto sin descartar el otro.
+        fs::write(&file, r#"{"notify": true, "notifyAt": [45, 85]}"#).unwrap();
+        let partial = Settings::load(&file);
+        assert!(partial.notify);
+        assert_eq!(partial.notify_at, [80, 85]);
+
+        // Valores fuera de rango, no múltiplos de 5 o largo distinto vuelven al defecto.
+        for bad in [
+            r#"{"notifyAt": [73, 105]}"#,
+            r#"{"notifyAt": [70]}"#,
+            r#"{"notifyAt": [70, 80, 90]}"#,
+            r#"{"notifyAt": ["80", null]}"#,
+        ] {
+            fs::write(&file, bad).unwrap();
+            assert_eq!(Settings::load(&file).notify_at, [80, 95]);
+        }
+        let _ = fs::remove_file(&file);
     }
 }

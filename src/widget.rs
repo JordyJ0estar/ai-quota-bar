@@ -1,5 +1,5 @@
 // Ventana flotante y tarjeta de la tira en Win32 puro + GDI+ (puerto de WidgetForm).
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
 use std::ptr;
 use std::time::Instant;
@@ -22,6 +22,7 @@ use windows_sys::Win32::UI::Controls::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
+use windows_sys::Win32::UI::Shell::NIN_BALLOONUSERCLICK;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, GetClientRect, GetCursorPos,
     GetWindowRect, IsWindowVisible, KillTimer, LoadCursorW, MessageBoxW, PeekMessageW,
@@ -33,26 +34,29 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, TPM_BOTTOMALIGN,
     TPM_HORIZONTAL, TPM_LEFTALIGN, TPM_RIGHTALIGN, TPM_TOPALIGN, TPM_VERTICAL, WA_INACTIVE,
     WM_ACTIVATE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM,
-    WM_ENDSESSION, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MEASUREITEM, WM_MENUCHAR,
-    WM_MOUSEMOVE, WM_NCLBUTTONDOWN, WM_PAINT, WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETCURSOR,
-    WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP, WTS_SESSION_UNLOCK,
+    WM_ENDSESSION, WM_ERASEBKGND, WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MEASUREITEM,
+    WM_MENUCHAR, WM_MOUSEMOVE, WM_NCLBUTTONDOWN, WM_PAINT, WM_POWERBROADCAST, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP, WTS_SESSION_UNLOCK,
 };
 
 use crate::anim::{self, Anims, FAST_MS, FRAME_MS};
 use crate::app;
-use crate::config::Settings;
+use crate::config::{Paths, Settings};
 use crate::gfx::{self, Align, Bitmap, Canvas, Color, Font, Logo, Rect, Weight};
+use crate::hotkeys;
 use crate::menu::{self, PopupAnchor};
-use crate::model::{Level, Row, View};
+use crate::model::{Level, Quota, Row, View};
+use crate::notices::{self, SeenMap};
 use crate::plan::NeedsSession;
 use crate::settings_ui;
 use crate::strip;
 use crate::tray::{self, MenuAction, Tray, APP_NAME, WM_APP_TRAY};
-use crate::util::wide_str;
+use crate::util::{now_ms, wide_str};
 
 pub const WM_APP_VIEW: u32 = WM_APP + 1;
 pub const WM_APP_BENCH: u32 = WM_APP + 3;
+pub const WM_APP_VERSION: u32 = WM_APP + 4;
 
 const WIDGET_CLASS: &str = "AIQuotaBarWidget";
 const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
@@ -63,6 +67,7 @@ const TIMER_SAVE: usize = 2;
 const TIMER_STRIP: usize = 3;
 const TIMER_CARD: usize = 4;
 const TIMER_ANIM: usize = 5;
+const TIMER_NOTICE: usize = 6;
 
 #[derive(Clone, Debug)]
 enum HitKind {
@@ -202,6 +207,8 @@ struct WidgetState {
 thread_local! {
     static WIDGET: RefCell<Option<WidgetState>> = const { RefCell::new(None) };
     static TRAY: RefCell<Option<Tray>> = const { RefCell::new(None) };
+    static NOTICE_ON: Cell<bool> = const { Cell::new(false) };
+    static SEEN: RefCell<Option<SeenMap>> = const { RefCell::new(None) };
 }
 
 /// Crea la ventana del widget, la bandeja y la tira según los ajustes iniciales.
@@ -355,6 +362,7 @@ pub fn create(initial_view: Option<View>, bench_cb: Option<fn()>) -> HWND {
                 ShowWindow(hwnd, SW_SHOW);
             }
         }
+        apply_hotkeys();
     } else {
         unsafe {
             ShowWindow(hwnd, SW_SHOW);
@@ -366,6 +374,25 @@ pub fn create(initial_view: Option<View>, bench_cb: Option<fn()>) -> HWND {
 
 pub fn hwnd() -> HWND {
     WIDGET.with(|w| w.borrow().as_ref().map_or(ptr::null_mut(), |s| s.hwnd))
+}
+
+/// Registra en Windows los atajos globales configurados.
+pub fn apply_hotkeys() {
+    if app::is_bench() {
+        return;
+    }
+    let h = hwnd();
+    if !h.is_null() {
+        hotkeys::register_all(h, &app::settings().hotkeys);
+    }
+}
+
+/// Suspende temporalmente los atajos globales mientras se captura una combinación.
+pub fn suspend_hotkeys() {
+    let h = hwnd();
+    if !h.is_null() {
+        hotkeys::unregister_all(h);
+    }
 }
 
 pub fn current_scale() -> f32 {
@@ -707,7 +734,7 @@ fn update_tray_visibility() {
         return;
     }
     let s = app::settings();
-    let visible = !s.taskbar || !strip::is_available();
+    let visible = !s.taskbar || !strip::is_available() || NOTICE_ON.with(|n| n.get());
     let op = TRAY.with(|t| {
         t.borrow_mut()
             .as_mut()
@@ -720,6 +747,61 @@ fn update_tray_visibility() {
                 tr.mark_add_failed();
             }
         });
+    }
+}
+
+/// Muestra un aviso en el globo de Windows; en modo barra enciende el ícono 60 s para alojarlo.
+fn show_notice(text: &str) -> bool {
+    let h = hwnd();
+    if h.is_null() {
+        return false;
+    }
+    NOTICE_ON.with(|n| n.set(true));
+    update_tray_visibility();
+    let op = TRAY.with(|t| {
+        t.borrow()
+            .as_ref()
+            .and_then(|tr| tr.notice_op("Límites de uso", text))
+    });
+    let ok = op.is_some() && tray::apply_op(op);
+    unsafe {
+        SetTimer(h, TIMER_NOTICE, 60_000, None);
+    }
+    ok
+}
+
+fn check_notices(quotas: &[Quota]) {
+    if app::is_bench() || crate::is_revoked() {
+        return;
+    }
+    let paths = Paths::resolve();
+    let prev = match SEEN.with(|c| c.borrow().clone()) {
+        Some(m) => m,
+        None => {
+            let m = notices::load(&paths);
+            SEEN.with(|c| *c.borrow_mut() = Some(m.clone()));
+            m
+        }
+    };
+    let mut next = prev.clone();
+    let s = app::settings();
+    let watched = |id: &str| {
+        s.notify
+            && if id.starts_with("claude") {
+                s.show_claude
+            } else {
+                s.show_gemini
+            }
+    };
+    let lines = notices::evaluate(&mut next, quotas, watched, s.notify_at, now_ms());
+    if lines.is_empty() {
+        if next != prev {
+            SEEN.with(|c| *c.borrow_mut() = Some(next.clone()));
+            notices::save(&paths, &next);
+        }
+    } else if show_notice(&lines.join("\n")) {
+        SEEN.with(|c| *c.borrow_mut() = Some(next.clone()));
+        notices::save(&paths, &next);
     }
 }
 
@@ -1886,7 +1968,7 @@ fn set_tooltip_text(owner: HWND, tip: HWND, text: Option<&str>) {
 
 // --- Acciones de usuario (siempre sin préstamos de RefCell activos) ---
 
-fn toggle_hidden() {
+fn toggle_hidden(ask: bool) {
     let clear_hot = || {
         let stop = WIDGET.with(|w| {
             let mut borrow = w.borrow_mut();
@@ -1911,7 +1993,7 @@ fn toggle_hidden() {
         show_front();
         return;
     }
-    if s.pinned {
+    if ask && s.pinned {
         let msg = wide_str(OsStr::new(
             "El widget está fijado encima de otras ventanas.\nPara ocultarlo en la bandeja hay que quitar el fijado.\n\n¿Quitar el fijado y ocultarlo?",
         ));
@@ -1973,6 +2055,20 @@ fn menu_anchor(hwnd: HWND, pt: POINT, from_strip: bool) -> PopupAnchor {
     }
 }
 
+fn run_menu_action(h: HWND, action: MenuAction) {
+    match action {
+        MenuAction::ReactivateSession => crate::request_reactivate(),
+        MenuAction::Settings => settings_ui::open(h),
+        MenuAction::Refresh => crate::request_refresh(true),
+        MenuAction::TogglePin => app::change(|x| x.pinned = !x.pinned),
+        MenuAction::ToggleHide => toggle_hidden(true),
+        MenuAction::ToggleTaskbar => app::change(|x| x.taskbar = !x.taskbar),
+        MenuAction::Close => unsafe {
+            PostMessageW(h, WM_CLOSE, 0, 0);
+        },
+    }
+}
+
 fn open_context_menu(from_strip: bool) {
     let h = hwnd();
     if h.is_null() {
@@ -1995,17 +2091,7 @@ fn open_context_menu(from_strip: bool) {
     });
     let anchor = menu_anchor(h, pt, from_strip);
     if let Some(action) = tray::show_context_menu(h, &s, session, anchor) {
-        match action {
-            MenuAction::ReactivateSession => crate::request_reactivate(),
-            MenuAction::Settings => settings_ui::open(h),
-            MenuAction::Refresh => crate::request_refresh(true),
-            MenuAction::TogglePin => app::change(|x| x.pinned = !x.pinned),
-            MenuAction::ToggleHide => toggle_hidden(),
-            MenuAction::ToggleTaskbar => app::change(|x| x.taskbar = !x.taskbar),
-            MenuAction::Close => unsafe {
-                PostMessageW(h, WM_CLOSE, 0, 0);
-            },
-        }
+        run_menu_action(h, action);
     }
 }
 
@@ -2160,9 +2246,17 @@ unsafe extern "system" fn widget_wnd_proc(
         }
         WM_APP_VIEW => {
             if lparam != 0 {
-                let view = *Box::from_raw(lparam as *mut View);
+                let mut view = *Box::from_raw(lparam as *mut View);
+                let quotas = std::mem::take(&mut view.quotas);
                 set_view(view);
+                if !app::is_bench() {
+                    check_notices(&quotas);
+                }
             }
+            0
+        }
+        WM_APP_VERSION => {
+            settings_ui::sync();
             0
         }
         WM_APP_BENCH => {
@@ -2174,7 +2268,7 @@ unsafe extern "system" fn widget_wnd_proc(
         }
         WM_APP_TRAY => {
             let ev = (lparam & 0xFFFF) as u32;
-            if ev == WM_LBUTTONUP {
+            if ev == WM_LBUTTONUP || ev == NIN_BALLOONUSERCLICK {
                 show_front();
             } else if ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU {
                 open_context_menu(false);
@@ -2195,7 +2289,7 @@ unsafe extern "system" fn widget_wnd_proc(
             match action {
                 Some(HitKind::Pin) => app::change(|s| s.pinned = !s.pinned),
                 Some(HitKind::Min) => app::change(|s| s.minimized = !s.minimized),
-                Some(HitKind::Hide) => toggle_hidden(),
+                Some(HitKind::Hide) => toggle_hidden(true),
                 Some(HitKind::Gear) => settings_ui::open(hwnd),
                 // Al hacer clic en la acción no se cierra ni se arrastra la tarjeta.
                 Some(HitKind::SessionAction(_)) => crate::request_reactivate(),
@@ -2376,6 +2470,11 @@ unsafe extern "system" fn widget_wnd_proc(
                     });
                     InvalidateRect(hwnd, ptr::null(), 0);
                 }
+                TIMER_NOTICE => {
+                    KillTimer(hwnd, TIMER_NOTICE);
+                    NOTICE_ON.with(|n| n.set(false));
+                    update_tray_visibility();
+                }
                 _ => {}
             }
             0
@@ -2425,16 +2524,34 @@ unsafe extern "system" fn widget_wnd_proc(
             }
             0
         }
+        WM_HOTKEY => {
+            match wparam {
+                1 => {
+                    if app::settings().taskbar {
+                        on_strip_clicked();
+                    } else {
+                        toggle_hidden(false);
+                    }
+                }
+                2 => run_menu_action(hwnd, MenuAction::Refresh),
+                3 => run_menu_action(hwnd, MenuAction::Settings),
+                4 => run_menu_action(hwnd, MenuAction::ToggleTaskbar),
+                _ => {}
+            }
+            0
+        }
         WM_CLOSE => {
             DestroyWindow(hwnd);
             0
         }
         WM_DESTROY => {
+            hotkeys::unregister_all(hwnd);
             KillTimer(hwnd, TIMER_REFRESH);
             KillTimer(hwnd, TIMER_SAVE);
             KillTimer(hwnd, TIMER_STRIP);
             KillTimer(hwnd, TIMER_CARD);
             KillTimer(hwnd, TIMER_ANIM);
+            KillTimer(hwnd, TIMER_NOTICE);
             WTSUnRegisterSessionNotification(hwnd);
 
             // Drena vistas pendientes en la cola para no fugar memoria si el worker ya las publicó.
@@ -2556,6 +2673,7 @@ mod tests {
             mini_level: Level::Ok,
             tray: "Claude 50%".to_string(),
             strip: Vec::new(),
+            quotas: Vec::new(),
         };
 
         let mut hits = Vec::new();
@@ -2623,6 +2741,7 @@ mod tests {
             mini_level: Level::Ok,
             tray: "Claude 59%".to_string(),
             strip: Vec::new(),
+            quotas: Vec::new(),
         };
         let mut hits = Vec::new();
         let (w_wide, h_wide) =
@@ -2654,6 +2773,7 @@ mod tests {
             mini_level: Level::None,
             tray: "Hoy 10M".to_string(),
             strip: Vec::new(),
+            quotas: Vec::new(),
         };
         let (w_nar, h_nar) = layout_and_draw(
             None,
