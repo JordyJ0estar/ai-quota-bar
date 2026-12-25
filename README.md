@@ -1,3 +1,5 @@
+<img src="logo.png" alt="Logo de AI Quota Bar: dos depósitos con distinto nivel" width="96">
+
 # AI Quota Bar
 
 Widget de Windows que muestra cuánto te queda de los límites de Claude y Gemini (5 horas y semanal) en una tira junto al reloj, y los tokens usados hoy.
