@@ -54,7 +54,7 @@ Installiere AI Quota Bar auf meinem Windows-PC: https://github.com/JordyJ0estar/
 
 1. Lade die neueste Version [AIQuotaBar.zip](https://github.com/JordyJ0estar/ai-quota-bar/releases/latest/download/AIQuotaBar.zip) herunter.
 2. Rechtsklick auf die Zip-Datei › „Alle extrahieren“.
-3. Öffne `instalar.cmd` und beantworte die Fragen.
+3. Öffne `instalar.cmd`, wähle deine Optionen und klicke auf „Installieren“.
 
 Das Programm ist nicht signiert, daher zeigt Windows beim Öffnen möglicherweise eine Warnung: „Weitere Informationen“ › „Trotzdem ausführen“.
 
@@ -62,7 +62,7 @@ Das Programm ist nicht signiert, daher zeigt Windows beim Öffnen möglicherweis
 
 Zum Aktualisieren installiere einfach erneut über einen der drei Wege: Deine Einstellungen und Berechtigungen bleiben erhalten. Die installierte Version steht in den Einstellungen unten links; gibt es eine neuere, erscheint dort ein Download-Link. Das Widget aktualisiert sich niemals selbst.
 
-Zum Entfernen: „Uninstall AI Quota Bar“ im Startmenü.
+Zum Entfernen: „AI Quota Bar deinstallieren“ im Startmenü.
 
 ## Woher die Daten kommen
 

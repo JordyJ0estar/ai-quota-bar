@@ -16,10 +16,18 @@ try {
   $expected = ((Get-Content "$zip.sha256" -Raw).Trim() -split '\s+')[0]
   if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected) { throw (T 'La descarga no coincide con su SHA-256. No se instalo nada.' 'Download does not match its SHA-256. Nothing was installed.') }
   Expand-Archive $zip $dir
-  Write-Host (T 'Abriendo el instalador: responde sus ventanas.' 'Opening the installer: follow the prompts.')
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $dir 'AIQuotaBar\instalar.ps1')
-  if ($LASTEXITCODE -ne 0) { throw (T 'El instalador no termino bien.' 'The installer did not finish cleanly.') }
-  Write-Host (T 'Listo.' 'Done.')
+  Write-Host (T 'Abriendo el instalador: sigue en su ventana.' 'Opening the installer: continue in its window.')
+  # El zip de la 1.1.0 no lleva la carpeta AIQuotaBar: se busca el instalador donde este.
+  $setup = (Get-ChildItem $dir -Filter instalar.ps1 -Recurse | Select-Object -First 1).FullName
+  if (-not $setup) { throw (T 'La descarga no trae el instalador.' 'The download has no installer.') }
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File $setup
+  if ($LASTEXITCODE -eq 2) {
+    Write-Host (T 'Instalacion cancelada.' 'Installation canceled.')
+  } elseif ($LASTEXITCODE -ne 0) {
+    throw (T 'El instalador no termino bien.' 'The installer did not finish cleanly.')
+  } else {
+    Write-Host (T 'Listo.' 'Done.')
+  }
 } finally {
   Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
 }

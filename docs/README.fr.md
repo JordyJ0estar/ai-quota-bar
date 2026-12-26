@@ -54,7 +54,7 @@ N'ouvre pas et n'affiche pas mes identifiants Claude ou Google : le widget n'a p
 
 1. Téléchargez [AIQuotaBar.zip](https://github.com/JordyJ0estar/ai-quota-bar/releases/latest/download/AIQuotaBar.zip), la dernière version.
 2. Clic droit sur l'archive zip › « Extraire tout ».
-3. Ouvrez `instalar.cmd` et répondez aux questions.
+3. Ouvrez `instalar.cmd`, choisissez vos options et cliquez sur « Installer ».
 
 Le programme n'est pas signé : Windows peut afficher un avertissement à l'ouverture. Cliquez sur « Informations complémentaires » › « Exécuter quand même ».
 
@@ -62,7 +62,7 @@ Le programme n'est pas signé : Windows peut afficher un avertissement à l'ouve
 
 Pour mettre à jour, relancez l'installation par l'une des trois méthodes : vos paramètres et autorisations sont conservés. La version installée apparaît en bas à gauche de Paramètres ; si une version plus récente existe, un lien de téléchargement s'y affiche. Le widget ne se met jamais à jour tout seul.
 
-Pour le supprimer : « Uninstall AI Quota Bar » dans le menu Démarrer.
+Pour le supprimer : « Désinstaller AI Quota Bar » dans le menu Démarrer.
 
 ## D'où viennent les données
 

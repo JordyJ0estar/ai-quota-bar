@@ -615,11 +615,20 @@ impl Startup {
     }
 
     pub fn set_enabled(enabled: bool) -> io::Result<()> {
+        if enabled {
+            let exe = std::env::current_exe()?;
+            Self::set_enabled_for(true, &exe)
+        } else {
+            Self::set_enabled_for(false, Path::new(""))
+        }
+    }
+
+    /// Registra o elimina el inicio con Windows apuntando a `exe`.
+    pub fn set_enabled_for(enabled: bool, exe: &Path) -> io::Result<()> {
         let run_key = create_hkcu(Self::RUN_KEY)?;
         let app_key = create_hkcu(Self::APPROVED_KEY)?;
         let name_w = wide_str(OsStr::new(Self::NAME));
         if enabled {
-            let exe = std::env::current_exe()?;
             let cmd = format!("\"{}\" --startup", exe.display());
             let cmd_w = wide_str(OsStr::new(&cmd));
             let rc1 = unsafe {

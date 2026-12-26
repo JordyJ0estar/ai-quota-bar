@@ -37,12 +37,12 @@ use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect,
     GetForegroundWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, HideCaret,
-    IsWindow, KillTimer, LoadCursorW, LoadImageW, MessageBoxW, MoveWindow, RegisterClassExW,
+    IsWindow, KillTimer, LoadCursorW, LoadImageW, MoveWindow, RegisterClassExW,
     SendMessageW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
     SetWindowTextW, ShowCaret, ShowWindow, CS_HREDRAW, CS_VREDRAW, EN_CHANGE, EN_KILLFOCUS,
     EN_SETFOCUS, ES_AUTOHSCROLL, ES_LEFT, ES_UPPERCASE, GCLP_HICON, GWLP_WNDPROC, HICON, HMENU,
-    HTCLIENT, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDYES, IMAGE_ICON, LR_DEFAULTSIZE,
-    LR_SHARED, MB_ICONQUESTION, MB_ICONWARNING, MB_YESNO, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    HTCLIENT, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IMAGE_ICON, LR_DEFAULTSIZE,
+    LR_SHARED, SWP_FRAMECHANGED, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNA, SW_SHOWNORMAL,
     TPM_LEFTALIGN, TPM_TOPALIGN, TPM_VERTICAL, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND,
     WM_CTLCOLOREDIT, WM_DPICHANGED, WM_DRAWITEM, WM_ERASEBKGND, WM_GETICON, WM_KEYDOWN,
@@ -56,6 +56,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::anim::{self, Anims, FAST_MS, FRAME_MS, MOVE_MS};
 use crate::app;
 use crate::config::{self, is_hex, Consent, Paths, Settings, Startup, THEMES};
+use crate::dialog;
 use crate::gfx::{self, Align, Bitmap, Canvas, Color, Font, Logo, Rect, Weight};
 use crate::hotkeys::{self, Hotkey};
 use crate::lang::{self, tx, Lang, Txt};
@@ -229,7 +230,6 @@ const ID_EDIT_SEARCH: usize = 101;
 const ID_EDIT_HEX: usize = 102;
 const TIMER_ANIM: usize = 1;
 const CLASS_NAME: &str = "AIQuotaBarSettingsWindow";
-const APP_TITLE: &str = "AI Quota Bar";
 const APP_VERSION_LABEL: &str = concat!("AI Quota Bar ", env!("CARGO_PKG_VERSION"));
 const NEW_VERSION_LABEL: Txt = tx("Hay una versión nueva", "New version available");
 const WIN_TITLE: Txt = tx("Ajustes · AI Quota Bar", "Settings · AI Quota Bar");
@@ -735,22 +735,22 @@ enum Action {
 
 // --- Fuentes escaladas ---
 
-struct Fonts {
+pub(crate) struct Fonts {
     scale: f32,
-    title: Font,
-    group: Font,
-    row_title: Font,
-    desc: Font,
-    body: Font,
+    pub(crate) title: Font,
+    pub(crate) group: Font,
+    pub(crate) row_title: Font,
+    pub(crate) desc: Font,
+    pub(crate) body: Font,
     mono: Font,
-    glyph: Font,
-    small: Font,
+    pub(crate) glyph: Font,
+    pub(crate) small: Font,
     font_btn: Font,
     font_btn_family: String,
 }
 
 impl Fonts {
-    fn new(scale: f32, user_font: &str) -> Self {
+    pub(crate) fn new(scale: f32, user_font: &str) -> Self {
         let pt = |p: f32| (p * (96.0 / 72.0) * scale).round();
         let ui = gfx::ui_font_family(lang::current());
         Self {
@@ -852,7 +852,7 @@ struct Layout {
     scroll_thumb: Option<Rect>,
 }
 
-fn px(v: f32, k: f32) -> f32 {
+pub(crate) fn px(v: f32, k: f32) -> f32 {
     (v * k).round()
 }
 
@@ -3155,7 +3155,7 @@ fn draw_widget_preview(
     c.clip(content_clip);
 }
 
-fn draw_focus_ring(c: &mut Canvas<'_>, r: Rect, radius: f32, accent: Color) {
+pub(crate) fn draw_focus_ring(c: &mut Canvas<'_>, r: Rect, radius: f32, accent: Color) {
     c.fill_round_ex(
         Rect::new(r.x + 1.0, r.y + 1.0, r.w - 2.0, r.h - 2.0),
         radius,
@@ -3166,7 +3166,7 @@ fn draw_focus_ring(c: &mut Canvas<'_>, r: Rect, radius: f32, accent: Color) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_toggle(
+pub(crate) fn draw_toggle(
     c: &mut Canvas<'_>,
     r: Rect,
     t: f32,
@@ -3317,7 +3317,7 @@ fn draw_slider(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_button(
+pub(crate) fn draw_button(
     c: &mut Canvas<'_>,
     r: Rect,
     text: &str,
@@ -3467,7 +3467,7 @@ fn draw_hotkey_box(
 }
 
 /// Recorta con puntos suspensivos para que textos largos (p. ej. nombres de fuente) no pisen el icono derecho.
-fn fit_ellipsis(c: &Canvas<'_>, text: &str, font: &Font, max_w: f32) -> String {
+pub(crate) fn fit_ellipsis(c: &Canvas<'_>, text: &str, font: &Font, max_w: f32) -> String {
     if c.measure(text, font).0 <= max_w {
         return text.to_string();
     }
@@ -4339,8 +4339,8 @@ fn run_action(hwnd: HWND, action: Action) {
         Action::TogglePlan(v) => {
             if v {
                 let paths = Paths::resolve();
-                let msg = tr!("{}\n\n¿Permitir?", "{}\n\nAllow?", Consent::notice_plan(&paths));
-                if !confirm_box(hwnd, &msg, MB_ICONQUESTION) {
+                let pal = Palette::from_settings(&app::settings());
+                if !dialog::ask(hwnd, &dialog::plan(&paths), pal) {
                     invalidate(hwnd);
                     return;
                 }
@@ -4353,8 +4353,8 @@ fn run_action(hwnd: HWND, action: Action) {
         Action::ToggleGemini(v) => {
             if v {
                 let paths = Paths::resolve();
-                let msg = tr!("{}\n\n¿Permitir?", "{}\n\nAllow?", Consent::notice_gemini(&paths));
-                if !confirm_box(hwnd, &msg, MB_ICONQUESTION) {
+                let pal = Palette::from_settings(&app::settings());
+                if !dialog::ask(hwnd, &dialog::gemini(&paths), pal) {
                     invalidate(hwnd);
                     return;
                 }
@@ -4366,8 +4366,8 @@ fn run_action(hwnd: HWND, action: Action) {
         }
         Action::ToggleNames(v) => {
             if v {
-                let msg = tr!("{}\n\n¿Permitir?", "{}\n\nAllow?", Consent::notice_names());
-                if !confirm_box(hwnd, &msg, MB_ICONQUESTION) {
+                let pal = Palette::from_settings(&app::settings());
+                if !dialog::ask(hwnd, &dialog::names(), pal) {
                     invalidate(hwnd);
                     return;
                 }
@@ -4382,11 +4382,8 @@ fn run_action(hwnd: HWND, action: Action) {
             invalidate(hwnd);
         }
         Action::Revoke => {
-            let msg = lang::t(
-                "¿Revocar todos los permisos? El widget se cerrará y al abrirlo de nuevo te volverá a preguntar.",
-                "Revoke all permissions? The widget will quit and ask again next time you open it.",
-            );
-            if confirm_box(hwnd, msg, MB_ICONWARNING) {
+            let pal = Palette::from_settings(&app::settings());
+            if dialog::ask(hwnd, &dialog::revoke(), pal) {
                 app::revoke();
                 unsafe {
                     DestroyWindow(hwnd);
@@ -4558,13 +4555,6 @@ fn pick_font(hwnd: HWND) {
             });
         }
     }
-}
-
-fn confirm_box(hwnd: HWND, text: &str, icon: u32) -> bool {
-    let text_w = wide_str(OsStr::new(text));
-    let title_w = wide_str(OsStr::new(APP_TITLE));
-    let res = unsafe { MessageBoxW(hwnd, text_w.as_ptr(), title_w.as_ptr(), MB_YESNO | icon) };
-    res == IDYES
 }
 
 fn apply_hex_from_edit(hwnd: HWND) {
@@ -5871,7 +5861,7 @@ fn subclass_edit(edit: HWND) {
     }
 }
 
-fn apply_titlebar_theme(hwnd: HWND, dark: bool, refresh_caption: bool) {
+pub(crate) fn apply_titlebar_theme(hwnd: HWND, dark: bool, refresh_caption: bool) {
     let val: i32 = if dark { 1 } else { 0 };
     unsafe {
         if DwmSetWindowAttribute(hwnd, 20, &val as *const i32 as *const _, 4) != 0 {
@@ -5894,7 +5884,7 @@ fn apply_titlebar_theme(hwnd: HWND, dark: bool, refresh_caption: bool) {
     }
 }
 
-fn apply_window_icon(hwnd: HWND, owner: HWND, hinst: *mut core::ffi::c_void) {
+pub(crate) fn apply_window_icon(hwnd: HWND, owner: HWND, hinst: *mut core::ffi::c_void) {
     unsafe {
         let mut icon: HICON = ptr::null_mut();
         if !owner.is_null() {
@@ -5954,7 +5944,7 @@ fn fit_to_work_area(hwnd: HWND, (w, h): (i32, i32)) -> (i32, i32) {
     (w, h)
 }
 
-fn center_on_monitor(owner: HWND, w: i32, h: i32) -> (i32, i32) {
+pub(crate) fn center_on_monitor(owner: HWND, w: i32, h: i32) -> (i32, i32) {
     unsafe {
         let mon = MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST);
         let mut mi: MONITORINFO = zeroed();
@@ -5978,7 +5968,7 @@ fn client_size(hwnd: HWND, scale: f32) -> (i32, i32) {
     }
 }
 
-fn unpack_xy(lparam: LPARAM) -> (f32, f32) {
+pub(crate) fn unpack_xy(lparam: LPARAM) -> (f32, f32) {
     let x = (lparam & 0xFFFF) as i16 as f32;
     let y = ((lparam >> 16) & 0xFFFF) as i16 as f32;
     (x, y)

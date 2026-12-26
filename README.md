@@ -54,7 +54,7 @@ Do not open or display my Claude or Google credentials: the widget does not need
 
 1. Download [AIQuotaBar.zip](https://github.com/JordyJ0estar/ai-quota-bar/releases/latest/download/AIQuotaBar.zip), the latest release.
 2. Right-click the zip › "Extract All".
-3. Open `instalar.cmd` and answer the prompts.
+3. Open `instalar.cmd`, choose your options and click "Install".
 
 The app is unsigned, so Windows may show a warning when you open it: "More info" › "Run anyway".
 
@@ -106,7 +106,7 @@ Done manually: the `.github/workflows/version.yml` workflow does not run while G
    ```powershell
    cargo test --locked
    cargo build --release --locked
-   $d = 'target\publicar\v1.1.0'
+   $d = 'target\publicar\v1.2.0'
    New-Item -ItemType Directory "$d\AIQuotaBar" | Out-Null
    Copy-Item target\release\AIQuotaBar.exe, instalar.cmd, instalar.ps1 "$d\AIQuotaBar"
    Compress-Archive "$d\AIQuotaBar" "$d\AIQuotaBar.zip"
@@ -114,7 +114,7 @@ Done manually: the `.github/workflows/version.yml` workflow does not run while G
    "$h  AIQuotaBar.zip" | Set-Content "$d\AIQuotaBar.zip.sha256" -Encoding ascii
    ```
 
-3. Commit the change and push the tag: `git tag v1.1.0` and `git push origin main v1.1.0`.
+3. Commit the change and push the tag: `git tag v1.2.0` and `git push origin main v1.2.0`.
 4. In GitHub › Releases, create the release with that tag, upload `AIQuotaBar.zip` and `AIQuotaBar.zip.sha256`, and mark it as the latest release.
 
 Do not rename those two files: the download links and `obtener.ps1` depend on their names.

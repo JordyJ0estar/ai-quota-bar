@@ -54,7 +54,7 @@ irm https://raw.githubusercontent.com/JordyJ0estar/ai-quota-bar/main/obtener.ps1
 
 1. 下载最新版本 [AIQuotaBar.zip](https://github.com/JordyJ0estar/ai-quota-bar/releases/latest/download/AIQuotaBar.zip)。
 2. 右键点击压缩包 › “全部解压缩”。
-3. 打开 `instalar.cmd` 并按提示回答问题。
+3. 打开 `instalar.cmd`，选择所需选项，然后点击“安装”。
 
 程序未经签名，打开时 Windows 可能会弹出提示：点击“更多信息” › “仍要运行”。
 
@@ -62,7 +62,7 @@ irm https://raw.githubusercontent.com/JordyJ0estar/ai-quota-bar/main/obtener.ps1
 
 要更新，使用以上任意一种方式重新安装即可：你的设置和权限都会保留。当前版本号显示在“设置”的左下角；如果有新版本，那里会直接出现下载链接。小组件绝不会自动更新。
 
-要卸载：在开始菜单中点击“Uninstall AI Quota Bar”。
+要卸载：在开始菜单中点击“卸载 AI Quota Bar”。
 
 ## 数据来源
 

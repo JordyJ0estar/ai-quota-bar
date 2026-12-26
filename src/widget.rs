@@ -25,11 +25,11 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::Shell::NIN_BALLOONUSERCLICK;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, GetClientRect, GetCursorPos,
-    GetWindowRect, IsWindowVisible, KillTimer, LoadCursorW, MessageBoxW, PeekMessageW,
+    GetWindowRect, IsWindowVisible, KillTimer, LoadCursorW, PeekMessageW,
     PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SendMessageW,
     SetCursor, SetForegroundWindow, SetLayeredWindowAttributes, SetTimer, SetWindowPos, ShowWindow,
     SystemParametersInfoW, HICON, HTCAPTION, HTCLIENT, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW,
-    IDC_HAND, IDYES, LWA_ALPHA, MB_ICONQUESTION, MB_YESNO, PBT_APMRESUMEAUTOMATIC,
+    IDC_HAND, LWA_ALPHA, PBT_APMRESUMEAUTOMATIC,
     PBT_APMRESUMESUSPEND, PM_REMOVE, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, TPM_BOTTOMALIGN,
     TPM_HORIZONTAL, TPM_LEFTALIGN, TPM_RIGHTALIGN, TPM_TOPALIGN, TPM_VERTICAL, WA_INACTIVE,
@@ -2112,13 +2112,8 @@ fn toggle_hidden(ask: bool) {
         return;
     }
     if ask && s.pinned {
-        let msg = wide_str(OsStr::new(lang::t(
-            "El widget está fijado encima de otras ventanas.\nPara ocultarlo hay que quitar el fijado.\n\n¿Quitar el fijado y ocultarlo?",
-            "The widget is pinned on top of other windows.\nUnpin it first to hide it.\n\nUnpin and hide?",
-        )));
-        let cap = wide_str(OsStr::new(APP_NAME));
-        let res = unsafe { MessageBoxW(hwnd(), msg.as_ptr(), cap.as_ptr(), MB_YESNO | MB_ICONQUESTION) };
-        if res == IDYES {
+        let pal = settings_ui::Palette::from_settings(&s);
+        if crate::dialog::ask(hwnd(), &crate::dialog::unpin(), pal) {
             clear_hot();
             app::change(|x| {
                 x.pinned = false;

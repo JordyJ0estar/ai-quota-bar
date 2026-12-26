@@ -54,7 +54,7 @@ Não abra nem exiba minhas credenciais do Claude ou do Google: o widget não pre
 
 1. Baixe [AIQuotaBar.zip](https://github.com/JordyJ0estar/ai-quota-bar/releases/latest/download/AIQuotaBar.zip), a versão mais recente.
 2. Clique com o botão direito no zip › “Extrair Tudo”.
-3. Abra `instalar.cmd` e responda às perguntas.
+3. Abra `instalar.cmd`, escolha suas opções e clique em “Instalar”.
 
 O programa não é assinado, então o Windows pode mostrar um aviso ao abri-lo: “Mais informações” › “Executar assim mesmo”.
 
@@ -62,7 +62,7 @@ O programa não é assinado, então o Windows pode mostrar um aviso ao abri-lo: 
 
 Para atualizar, instale novamente por qualquer um dos três caminhos: suas configurações e permissões são mantidas. A versão instalada aparece em Configurações, no canto inferior esquerdo; se houver uma mais recente, um link para baixar aparece ali mesmo. O widget nunca se atualiza sozinho.
 
-Para remover: “Uninstall AI Quota Bar” no menu Iniciar.
+Para remover: “Desinstalar AI Quota Bar” no menu Iniciar.
 
 ## De onde vêm os dados
 

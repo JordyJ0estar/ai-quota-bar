@@ -54,7 +54,7 @@ No abras ni muestres mis credenciales de Claude o de Google: el widget no necesi
 
 1. Descarga [AIQuotaBar.zip](https://github.com/JordyJ0estar/ai-quota-bar/releases/latest/download/AIQuotaBar.zip), la última versión.
 2. Clic derecho en el zip › «Extraer todo».
-3. Abre `instalar.cmd` y responde las preguntas.
+3. Abre `instalar.cmd`, elige tus opciones y pulsa «Instalar».
 
 El programa no está firmado, así que Windows puede mostrar un aviso al abrirlo: «Más información» › «Ejecutar de todas formas».
 
@@ -106,7 +106,7 @@ Se hace a mano: el flujo de `.github/workflows/version.yml` no arranca mientras 
    ```powershell
    cargo test --locked
    cargo build --release --locked
-   $d = 'target\publicar\v1.1.0'
+   $d = 'target\publicar\v1.2.0'
    New-Item -ItemType Directory "$d\AIQuotaBar" | Out-Null
    Copy-Item target\release\AIQuotaBar.exe, instalar.cmd, instalar.ps1 "$d\AIQuotaBar"
    Compress-Archive "$d\AIQuotaBar" "$d\AIQuotaBar.zip"
@@ -114,7 +114,7 @@ Se hace a mano: el flujo de `.github/workflows/version.yml` no arranca mientras 
    "$h  AIQuotaBar.zip" | Set-Content "$d\AIQuotaBar.zip.sha256" -Encoding ascii
    ```
 
-3. Guarda el cambio y sube la etiqueta: `git tag v1.1.0` y `git push origin main v1.1.0`.
+3. Guarda el cambio y sube la etiqueta: `git tag v1.2.0` y `git push origin main v1.2.0`.
 4. En GitHub › Releases, crea la versión con esa etiqueta, sube `AIQuotaBar.zip` y `AIQuotaBar.zip.sha256`, y márcala como la última.
 
 No cambies los nombres de esos dos archivos: los enlaces de descarga y `obtener.ps1` dependen de ellos.

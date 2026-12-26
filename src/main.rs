@@ -8,6 +8,7 @@ mod app;
 mod claude;
 #[allow(dead_code)]
 mod config;
+mod dialog;
 #[allow(dead_code)]
 mod gemini;
 #[allow(dead_code)]
@@ -23,6 +24,8 @@ mod place;
 mod plan;
 #[allow(dead_code)]
 mod settings_ui;
+mod setup;
+mod setup_ui;
 mod strip;
 mod tray;
 #[allow(dead_code)]
@@ -73,9 +76,8 @@ use windows_sys::Win32::UI::Controls::{
     InitCommonControlsEx, ICC_STANDARD_CLASSES, ICC_WIN95_CLASSES, INITCOMMONCONTROLSEX,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, DispatchMessageW, MessageBoxW, MsgWaitForMultipleObjects,
-    PeekMessageW, PostMessageW, TranslateMessage, ASFW_ANY, IDYES, MB_ICONQUESTION, MB_YESNO, MSG,
-    PM_REMOVE, QS_ALLINPUT, WM_CLOSE, WM_QUIT,
+    AllowSetForegroundWindow, DispatchMessageW, MsgWaitForMultipleObjects, PeekMessageW,
+    PostMessageW, TranslateMessage, ASFW_ANY, MSG, PM_REMOVE, QS_ALLINPUT, WM_CLOSE, WM_QUIT,
 };
 
 use claude::Claude;
@@ -84,7 +86,6 @@ use gemini::Gemini;
 use gfx::Color;
 use model::{Level, LocalRow, Provider, Row, Show, Strip, StripCell, View};
 use plan::{NeedsSession, Plan, RenewDecision, RenewResult};
-use tray::APP_NAME;
 use util::wide_str;
 
 const LOGIN_POLL: Duration = Duration::from_secs(5);
@@ -316,6 +317,43 @@ fn main() {
         return;
     }
 
+    let is_install = args.iter().any(|a| a == "--instalar");
+    let is_uninstall = args.iter().any(|a| a == "--desinstalar");
+    if is_install || is_uninstall {
+        let temporal = args.iter().any(|a| a == "--temporal");
+        let code = {
+            let Ok(_gdip) = gfx::Token::start() else {
+                std::process::exit(1);
+            };
+            let mut early_code = None;
+            if is_uninstall && !temporal {
+                loop {
+                    match setup::relaunch_from_temp_if_inside_dest() {
+                        Ok(Some(c)) => {
+                            early_code = Some(c);
+                            break;
+                        }
+                        Ok(None) => break,
+                        Err(detail) => {
+                            if !setup_ui::ask_retry(true, &detail) {
+                                early_code = Some(1);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            match early_code {
+                Some(c) => c,
+                None => setup_ui::run(is_uninstall),
+            }
+        };
+        if is_uninstall && temporal {
+            setup::schedule_temp_cleanup();
+        }
+        std::process::exit(code);
+    }
+
     if let Some(pos) = args.iter().position(|a| a == "--dump") {
         let out_file = match args.get(pos + 1) {
             Some(f) => PathBuf::from(f),
@@ -366,6 +404,10 @@ fn main() {
     // Si ya existe settings.json (p. ej. tras revocar permisos), aplica su idioma antes de mostrar diálogos.
     let pre_settings = Settings::load(&paths.file("settings.json"));
     lang::apply(&pre_settings.language);
+    // GDI+ debe estar activo antes de los avisos propios y mantenerse vivo hasta el final de main.
+    let Ok(_gdip) = gfx::Token::start() else {
+        return;
+    };
     let consent = if is_bench && demo {
         Consent::default()
     } else {
@@ -374,14 +416,15 @@ fn main() {
             if !is_bench {
                 Consent::revoke(&paths);
             }
-            if !ask_consent(&Consent::notice_usage(&paths), false) {
+            let pal = settings_ui::Palette::from_settings(&pre_settings);
+            if !dialog::ask(ptr::null_mut(), &dialog::usage(&paths), pal) {
                 return;
             }
             c.usage = true;
-            c.account = ask_consent(Consent::notice_account(), true);
-            c.plan = ask_consent(&Consent::notice_plan(&paths), true);
+            c.account = dialog::ask(ptr::null_mut(), &dialog::account(), pal);
+            c.plan = dialog::ask(ptr::null_mut(), &dialog::plan(&paths), pal);
             if gemini::find_agy().is_some() {
-                c.gemini = ask_consent(&Consent::notice_gemini(&paths), true);
+                c.gemini = dialog::ask(ptr::null_mut(), &dialog::gemini(&paths), pal);
             }
             if !is_bench {
                 let _ = c.save(&paths);
@@ -420,10 +463,6 @@ fn main() {
     unsafe {
         InitCommonControlsEx(&icc);
     }
-
-    let Ok(_gdip) = gfx::Token::start() else {
-        return;
-    };
 
     if let Some(file) = bench_file {
         let t_build = Instant::now();
@@ -469,25 +508,6 @@ fn main() {
 
     stop_worker();
     widget::shutdown();
-}
-
-fn ask_consent(notice: &str, optional: bool) -> bool {
-    let suffix = if optional {
-        lang::t(" (opcional)", " (optional)")
-    } else {
-        ""
-    };
-    let text = tr!("{}\n\n¿Permitir?{}", "{}\n\nAllow?{}", notice, suffix);
-    let text_w = wide_str(OsStr::new(&text));
-    let cap_w = wide_str(OsStr::new(APP_NAME));
-    unsafe {
-        MessageBoxW(
-            ptr::null_mut(),
-            text_w.as_ptr(),
-            cap_w.as_ptr(),
-            MB_YESNO | MB_ICONQUESTION,
-        ) == IDYES
-    }
 }
 
 /// Fusiona dos comandos en cola sin perder `Shutdown`, `Reactivate` ni un refresco manual.
