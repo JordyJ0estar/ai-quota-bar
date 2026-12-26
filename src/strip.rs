@@ -15,9 +15,6 @@ use windows_sys::Win32::Graphics::GdiPlus::{
     GdipCreateFontFamilyFromName, GdipDeleteFontFamily, GpFontFamily,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_DWORD,
-};
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -29,7 +26,7 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW, FindWindowW, GetClassNameW,
     GetCursorPos, GetForegroundWindow, GetWindowRect, IsWindowVisible, KillTimer, LoadCursorW,
-    RegisterClassExW, RegisterWindowMessageW, SetTimer, SetWindowPos, ShowWindow,
+    RegisterClassExW, RegisterWindowMessageW, SetTimer, SetWindowPos, SetWindowTextW, ShowWindow,
     UpdateLayeredWindow, HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONUP,
     WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW,
@@ -39,8 +36,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::anim::{self, Anims, FAST_MS, FRAME_MS};
 use crate::app;
 use crate::gfx::{self, Align, Bitmap, Canvas, Color, Font, Logo, Rect, Weight};
+use crate::lang;
 use crate::model::{Level, Strip, View};
-use crate::util::wide_str;
+use crate::util::{self, wide_str};
 
 const STRIP_CLASS: &str = "AIQuotaBarStrip";
 const FAIL_TICKS_BEFORE_TRAY: u32 = 12; // 3 s sin ubicarse: vuelve el ícono de la bandeja
@@ -109,7 +107,7 @@ thread_local! {
 }
 
 pub fn init(host: HWND) {
-    let dark = read_dark_theme();
+    let dark = util::read_dark_theme("SystemUsesLightTheme", true);
     let msg = register_taskbar_created();
     let scale = app::scale(host);
     STRIP.with(|s| {
@@ -164,17 +162,27 @@ pub fn disable() {
 }
 
 pub fn set_view(view: View) {
-    let need_render = STRIP.with(|s| {
+    let (hwnd, need_render) = STRIP.with(|s| {
         let mut st = s.borrow_mut();
         st.view = Some(view);
         st.dirty = true;
         st.measured = None;
-        if st.enabled && st.shown {
+        let pos = if st.enabled && st.shown {
             Some((st.bounds.left, st.bounds.top))
         } else {
             None
-        }
+        };
+        (st.hwnd, pos)
     });
+    if !hwnd.is_null() {
+        let title_w = wide_str(OsStr::new(lang::t(
+            "AI Quota Bar · barra",
+            "AI Quota Bar · taskbar",
+        )));
+        unsafe {
+            SetWindowTextW(hwnd, title_w.as_ptr());
+        }
+    }
     if let Some((x, y)) = need_render {
         render_at(x, y);
     }
@@ -426,7 +434,10 @@ fn recreate(bar: HWND) {
 
     let hinst = unsafe { GetModuleHandleW(ptr::null()) };
     let cls_w = wide_str(OsStr::new(STRIP_CLASS));
-    let title_w = wide_str(OsStr::new("AI Quota Bar · barra"));
+    let title_w = wide_str(OsStr::new(lang::t(
+        "AI Quota Bar · barra",
+        "AI Quota Bar · taskbar",
+    )));
     // WS_POPUP con Shell_TrayWnd como dueña: siempre queda encima de la barra sin ser hija de otro proceso.
     let hwnd = unsafe {
         CreateWindowExW(
@@ -637,6 +648,10 @@ fn measure_cached(st: &mut StripState, vertical: bool) -> (i32, i32) {
 }
 
 fn strip_font_family() -> &'static str {
+    let cur = lang::current();
+    if matches!(cur, lang::Lang::Zh | lang::Lang::Ja | lang::Lang::Hi) {
+        return gfx::ui_font_family(cur);
+    }
     static FAMILY: OnceLock<&'static str> = OnceLock::new();
     FAMILY.get_or_init(|| {
         let name = wide_str(OsStr::new("Segoe UI Variable Text"));
@@ -696,7 +711,11 @@ fn layout_and_draw(
     let fb = Font::new(fam, 12.0 * scale, Weight::Bold);
 
     let pad = (8.0 * scale).round();
-    let row_h = (16.0 * scale).round();
+    // Solo estas escrituras necesitan más alto; el resto conserva los 16 px de siempre.
+    let mut row_h = (16.0 * scale).round();
+    if matches!(lang::current(), lang::Lang::Zh | lang::Lang::Ja | lang::Lang::Hi) {
+        row_h = row_h.max(mc.measure(gfx::line_sample(lang::current()), &f).1);
+    }
     let fg = if dark {
         Color::WHITE
     } else {
@@ -1026,7 +1045,7 @@ unsafe extern "system" fn strip_wnd_proc(
             0
         }
         WM_SETTINGCHANGE => {
-            let dark = read_dark_theme();
+            let dark = util::read_dark_theme("SystemUsesLightTheme", true);
             let rerender = STRIP.with(|s| {
                 let mut st = s.borrow_mut();
                 if st.dark != dark {
@@ -1064,40 +1083,6 @@ unsafe extern "system" fn strip_wnd_proc(
             0
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
-    }
-}
-
-/// La barra sigue el tema del sistema (SystemUsesLightTheme: 0 = oscuro).
-fn read_dark_theme() -> bool {
-    let sub = wide_str(OsStr::new(
-        r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
-    ));
-    let mut key: HKEY = ptr::null_mut();
-    let rc = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_READ, &mut key) };
-    if rc != 0 || key.is_null() {
-        return true;
-    }
-    let name = wide_str(OsStr::new("SystemUsesLightTheme"));
-    let mut ty: u32 = 0;
-    let mut val: u32 = 0;
-    let mut len: u32 = std::mem::size_of::<u32>() as u32;
-    let rc = unsafe {
-        RegQueryValueExW(
-            key,
-            name.as_ptr(),
-            ptr::null_mut(),
-            &mut ty,
-            &mut val as *mut u32 as *mut u8,
-            &mut len,
-        )
-    };
-    unsafe {
-        RegCloseKey(key);
-    }
-    if rc == 0 && ty == REG_DWORD {
-        val == 0
-    } else {
-        true
     }
 }
 

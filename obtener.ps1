@@ -3,21 +3,23 @@
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue' # la barra de progreso hace muy lenta la descarga en 5.1
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072 # TLS 1.2
+$es = (Get-UICulture).TwoLetterISOLanguageName -eq 'es'
+function T($s, $e) { if ($es) { $s } else { $e } }
 $base = 'https://github.com/JordyJ0estar/ai-quota-bar/releases/latest/download'
 $dir = Join-Path ([IO.Path]::GetTempPath()) ('AIQuotaBar-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory $dir | Out-Null
 try {
   $zip = Join-Path $dir 'AIQuotaBar.zip'
-  Write-Host 'Descargando AI Quota Bar...'
+  Write-Host (T 'Descargando AI Quota Bar...' 'Downloading AI Quota Bar...')
   Invoke-WebRequest "$base/AIQuotaBar.zip" -OutFile $zip -UseBasicParsing
   Invoke-WebRequest "$base/AIQuotaBar.zip.sha256" -OutFile "$zip.sha256" -UseBasicParsing
   $expected = ((Get-Content "$zip.sha256" -Raw).Trim() -split '\s+')[0]
-  if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected) { throw 'La descarga no coincide con su SHA-256. No se instalo nada.' }
+  if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected) { throw (T 'La descarga no coincide con su SHA-256. No se instalo nada.' 'Download does not match its SHA-256. Nothing was installed.') }
   Expand-Archive $zip $dir
-  Write-Host 'Abriendo el instalador: responde sus ventanas.'
+  Write-Host (T 'Abriendo el instalador: responde sus ventanas.' 'Opening the installer: follow the prompts.')
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $dir 'AIQuotaBar\instalar.ps1')
-  if ($LASTEXITCODE -ne 0) { throw 'El instalador no termino bien.' }
-  Write-Host 'Listo.'
+  if ($LASTEXITCODE -ne 0) { throw (T 'El instalador no termino bien.' 'The installer did not finish cleanly.') }
+  Write-Host (T 'Listo.' 'Done.')
 } finally {
   Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
 }

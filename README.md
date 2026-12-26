@@ -2,9 +2,11 @@
 
 # AI Quota Bar
 
+**Español** · [English](docs/README.en.md) · [中文](docs/README.zh.md) · [हिन्दी](docs/README.hi.md) · [Português](docs/README.pt.md) · [Français](docs/README.fr.md) · [Русский](docs/README.ru.md) · [Deutsch](docs/README.de.md) · [日本語](docs/README.ja.md)
+
 Widget de Windows que muestra cuánto te queda de los límites de Claude y Gemini (5 horas y semanal) en una tira junto al reloj, y los tokens usados hoy.
 
-Escrito en Rust. Es un MVP: parte del widget en C# [`tokens-claude-code`](https://github.com/JordyJ0estar/tokens-claude-code), que se mantiene aparte.
+Escrito en Rust. Nació del widget en C# [`tokens-claude-code`](https://github.com/JordyJ0estar/tokens-claude-code), que se mantiene aparte.
 
 ## Qué muestra
 
@@ -12,7 +14,9 @@ Escrito en Rust. Es un MVP: parte del widget en C# [`tokens-claude-code`](https:
 - **Panel en otro monitor:** el widget flotante recuerda dónde lo dejaste, incluido el monitor. Si ese monitor se desconecta, pasa a la pantalla principal y vuelve a su sitio al reconectarlo. En Ajustes › Ventana se puede ver a la vez que la tira.
 - **Tarjeta al pasar el mouse:** además, tokens que quedan (estimados), hora de reinicio, tokens de hoy y contexto de la última respuesta. Un clic la deja abierta.
 - **Avisos:** una notificación de Windows cuando un límite pasa el 80 % y otra al 95 %, y una más cuando ese cupo se renueva. Los porcentajes se cambian en Ajustes › Avisos, donde también se apagan.
-- **Atajos de teclado:** mostrar u ocultar el widget, actualizar, abrir Ajustes y mostrar en la barra de tareas, desde cualquier programa. Vienen vacíos: se asignan en Ajustes › Atajos.
+- **Atajos de teclado:** mostrar u ocultar el widget, actualizar, abrir Ajustes, mostrar en la barra de tareas y fijar sobre otras ventanas, desde cualquier programa. Vienen vacíos: se asignan en Ajustes › Atajos.
+- **Idiomas:** la interfaz está disponible en 9 idiomas (español, inglés, chino simplificado, hindi, portugués, francés, ruso, alemán y japonés). Sigue el idioma de Windows y se cambia en Ajustes › Apariencia.
+- **Modo claro y oscuro:** la ventana de Ajustes sigue el modo de Windows, o lo eliges tú en Ajustes › Apariencia. El widget y su menú usan el tema que elijas, sin depender del modo.
 - **Ajustes:** temas, colores, fuente, tamaño, qué IA se ven, inicio con Windows y permisos.
 
 ## Instalar
@@ -100,7 +104,7 @@ Se hace a mano: el flujo de `.github/workflows/version.yml` no arranca mientras 
    ```powershell
    cargo test --locked
    cargo build --release --locked
-   $d = 'target\publicar\v0.2.0'
+   $d = 'target\publicar\v1.0.0'
    New-Item -ItemType Directory "$d\AIQuotaBar" | Out-Null
    Copy-Item target\release\AIQuotaBar.exe, instalar.cmd, instalar.ps1 "$d\AIQuotaBar"
    Compress-Archive "$d\AIQuotaBar" "$d\AIQuotaBar.zip"
@@ -108,7 +112,7 @@ Se hace a mano: el flujo de `.github/workflows/version.yml` no arranca mientras 
    "$h  AIQuotaBar.zip" | Set-Content "$d\AIQuotaBar.zip.sha256" -Encoding ascii
    ```
 
-3. Guarda el cambio y sube la etiqueta: `git tag v0.2.0` y `git push origin main v0.2.0`.
+3. Guarda el cambio y sube la etiqueta: `git tag v1.0.0` y `git push origin main v1.0.0`.
 4. En GitHub › Releases, crea la versión con esa etiqueta, sube `AIQuotaBar.zip` y `AIQuotaBar.zip.sha256`, y márcala como la última.
 
 No cambies los nombres de esos dos archivos: los enlaces de descarga y `obtener.ps1` dependen de ellos.

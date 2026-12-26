@@ -36,8 +36,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_ACTIVATE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
     WM_DRAWITEM, WM_ENDSESSION, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_HOTKEY,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MEASUREITEM, WM_MENUCHAR, WM_MOUSEMOVE, WM_NCLBUTTONDOWN,
-    WM_PAINT, WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WM_WTSSESSION_CHANGE,
-    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WTS_SESSION_UNLOCK,
+    WM_PAINT, WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_TIMER,
+    WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WTS_SESSION_UNLOCK,
 };
 
 use crate::anim::{self, Anims, FAST_MS, FRAME_MS};
@@ -45,6 +46,7 @@ use crate::app;
 use crate::config::{Paths, Settings};
 use crate::gfx::{self, Align, Bitmap, Canvas, Color, Font, Logo, Rect, Weight};
 use crate::hotkeys;
+use crate::lang;
 use crate::menu::{self, PopupAnchor};
 use crate::model::{Level, Quota, Row, View};
 use crate::notices::{self, SeenMap};
@@ -53,7 +55,7 @@ use crate::plan::NeedsSession;
 use crate::settings_ui;
 use crate::strip;
 use crate::tray::{self, MenuAction, Tray, APP_NAME, WM_APP_TRAY};
-use crate::util::{now_ms, wide_str};
+use crate::util::{self, now_ms, wide_str};
 
 pub const WM_APP_VIEW: u32 = WM_APP + 1;
 pub const WM_APP_BENCH: u32 = WM_APP + 3;
@@ -161,10 +163,21 @@ struct Fonts {
     icon: Font,
 }
 
+/// Consolas no trae chino ni japonés y Windows los pinta pixelados: con la fuente predeterminada usa la del idioma.
+fn widget_font_family(family: &str) -> &str {
+    let lang = lang::current();
+    if family == "Consolas" && matches!(lang, lang::Lang::Zh | lang::Lang::Ja) {
+        gfx::ui_font_family(lang)
+    } else {
+        family
+    }
+}
+
 impl Fonts {
     fn build(family: &str, size_pt: f32, scale: f32) -> Self {
         // En Windows 1 pt = 96/72 px: el tamaño en Settings está en puntos igual que en C#.
         let size_px = (size_pt * (4.0 / 3.0) * scale).max(6.0);
+        let family = widget_font_family(family);
         let key = (family.to_string(), (size_px * 100.0).round() as i32);
         Self {
             key,
@@ -795,7 +808,7 @@ fn show_notice(text: &str) -> bool {
     let op = TRAY.with(|t| {
         t.borrow()
             .as_ref()
-            .and_then(|tr| tr.notice_op("Límites de uso", text))
+            .and_then(|tr| tr.notice_op(lang::t("Límites de uso", "Usage limits"), text))
     });
     let ok = op.is_some() && tray::apply_op(op);
     unsafe {
@@ -1274,7 +1287,7 @@ fn relayout_ex(anchor_bottom_right: bool) {
 
 fn ensure_fonts(st: &mut WidgetState, s: &Settings) {
     let size_px = (s.font_size * (4.0 / 3.0) * st.scale).max(6.0);
-    let key = (s.font.clone(), (size_px * 100.0).round() as i32);
+    let key = (widget_font_family(&s.font).to_string(), (size_px * 100.0).round() as i32);
     let matches = st.fonts.as_ref().is_some_and(|f| f.key == key);
     if !matches {
         st.fonts = Some(Fonts::build(&s.font, s.font_size, st.scale));
@@ -1311,8 +1324,13 @@ fn layout_and_draw(
     let col_gap = (10.0 * scale).round();
     let prov_gap = (14.0 * scale).round();
     let bar_h = (5.0 * scale).round().max(2.0);
-    let line_h = mc.measure("Ag", &fonts.f).1.max((14.0 * scale).round());
-    let small_h = mc.measure("Ag", &fonts.fs).1.max((12.0 * scale).round());
+    let sample = gfx::line_sample(lang::current());
+    let line_h = mc.measure(sample, &fonts.f).1.max((14.0 * scale).round());
+    let small_h = mc.measure(sample, &fonts.fs).1.max((12.0 * scale).round());
+    let note_two_h = mc
+        .measure_wrapped(&format!("{}\n{}", sample, sample), &fonts.fs, 9999.0)
+        .1
+        .max((2.0 * small_h).ceil());
     let row_h = line_h + (4.0 * scale).round();
     let header_h = line_h + (4.0 * scale).round();
     let icon_w = mc
@@ -1424,7 +1442,8 @@ fn layout_and_draw(
     // Antes de recibir los primeros datos del hilo de trabajo.
     let Some(v) = view else {
         let title_w = mc.measure(APP_NAME, &fonts.fb).0;
-        let load_w = mc.measure("Cargando…", &fonts.fs).0;
+        let load_txt = lang::t("Cargando…", "Loading…");
+        let load_w = mc.measure(load_txt, &fonts.fs).0;
         let top_pad = (10.0 * scale).round();
         let width = (pad + title_w + col_gap + icons_w + pad)
             .max(pad + load_w + pad)
@@ -1455,7 +1474,7 @@ fn layout_and_draw(
         y += header_h + (6.0 * scale).round();
         if let Some(c) = target.as_deref_mut() {
             c.text(
-                "Cargando…",
+                load_txt,
                 &fonts.fs,
                 look.dim,
                 Rect::new(pad, y, width - 2.0 * pad, small_h),
@@ -1471,9 +1490,9 @@ fn layout_and_draw(
 
     // --- Pasada 1: medir anchos reales + mínimos razonables para que nada se corte ---
     let mut label_w = mc
-        .measure("5 horas", &fonts.f)
+        .measure(lang::t("5 horas", "5 hours"), &fonts.f)
         .0
-        .max(mc.measure("Semana", &fonts.f).0);
+        .max(mc.measure(lang::t("Semana", "Week"), &fonts.f).0);
     let mut pct_w = mc.measure("100%", &fonts.fb).0;
     // Columna de tokens que quedan (sin espacio si ninguna fila la tiene) y de tiempo con la hora de reinicio.
     let mut left_w = 0.0f32;
@@ -1535,11 +1554,12 @@ fn layout_and_draw(
         pad + ctx_w + (if ctx_w > 0.0 { col_gap * 2.0 } else { 0.0 }) + ft_w + pad;
 
     // Medidas de la tabla clásica (si corresponde).
-    let tbl_heads = ["Total", "Prom", "%", "Output", "Prom"];
+    let avg_head = lang::t("Prom", "Avg");
+    let tbl_heads = ["Total", avg_head, "%", "Output", avg_head];
     let mut tbl_label_w = mc
-        .measure("Sesión", &fonts.f)
+        .measure(lang::t("Sesión", "Session"), &fonts.f)
         .0
-        .max(mc.measure("Semana", &fonts.f).0);
+        .max(mc.measure(lang::t("Semana", "Week"), &fonts.f).0);
     let mut tbl_col_w = mc.measure("888.8M", &fonts.f).0;
     for h_txt in tbl_heads {
         tbl_col_w = tbl_col_w.max(mc.measure(h_txt, &fonts.f).0);
@@ -1685,7 +1705,7 @@ fn layout_and_draw(
                     y += small_h + (4.0 * scale).round();
                 } else {
                     let (_, raw_h) = mc.measure_wrapped(note, &fonts.fs, content_w);
-                    let max_h = (2.0 * small_h).ceil();
+                    let max_h = note_two_h;
                     let note_h = raw_h.min(max_h).max(small_h);
                     if let Some(c) = target.as_deref_mut() {
                         let r = Rect::new(pad, y, content_w, note_h);
@@ -1704,7 +1724,7 @@ fn layout_and_draw(
             }
             (Some(note), None) => {
                 let (_, raw_h) = mc.measure_wrapped(note, &fonts.fs, content_w);
-                let max_h = (2.0 * small_h).ceil();
+                let max_h = note_two_h;
                 let note_h = raw_h.min(max_h).max(small_h);
                 if let Some(c) = target.as_deref_mut() {
                     let col = if prov.warn { look.warn } else { look.dim };
@@ -2066,9 +2086,10 @@ fn toggle_hidden(ask: bool) {
         return;
     }
     if ask && s.pinned {
-        let msg = wide_str(OsStr::new(
+        let msg = wide_str(OsStr::new(lang::t(
             "El widget está fijado encima de otras ventanas.\nPara ocultarlo hay que quitar el fijado.\n\n¿Quitar el fijado y ocultarlo?",
-        ));
+            "The widget is pinned on top of other windows.\nUnpin it first to hide it.\n\nUnpin and hide?",
+        )));
         let cap = wide_str(OsStr::new(APP_NAME));
         let res = unsafe { MessageBoxW(hwnd(), msg.as_ptr(), cap.as_ptr(), MB_YESNO | MB_ICONQUESTION) };
         if res == IDYES {
@@ -2445,22 +2466,26 @@ unsafe extern "system" fn widget_wnd_proc(
                 }
                 let next_hint = hit.map(|h| match &h.kind {
                     HitKind::Hint(t) => t.clone(),
-                    HitKind::Pin => "Fijar o soltar encima de otras ventanas".to_string(),
+                    HitKind::Pin => lang::t(
+                        "Fijar o soltar encima de otras ventanas",
+                        "Pin or unpin on top of other windows",
+                    )
+                    .to_string(),
                     HitKind::Min => {
                         if s.minimized {
-                            "Restaurar".to_string()
+                            lang::t("Restaurar", "Restore").to_string()
                         } else {
-                            "Minimizar".to_string()
+                            lang::t("Minimizar", "Minimize").to_string()
                         }
                     }
                     HitKind::Hide => {
                         if s.taskbar {
-                            "Ocultar widget".to_string()
+                            lang::t("Ocultar widget", "Hide widget").to_string()
                         } else {
-                            "Ocultar en la bandeja".to_string()
+                            lang::t("Ocultar en la bandeja", "Hide to tray").to_string()
                         }
                     }
-                    HitKind::Gear => "Ajustes".to_string(),
+                    HitKind::Gear => lang::t("Ajustes", "Settings").to_string(),
                     HitKind::SessionAction(act) => act.tooltip().to_string(),
                 });
                 if next_hint != st.last_hint {
@@ -2557,6 +2582,12 @@ unsafe extern "system" fn widget_wnd_proc(
                 }
             }
             0
+        }
+        WM_SETTINGCHANGE => {
+            if util::refresh_app_dark_mode() && app::settings().mode == "auto" {
+                settings_ui::sync();
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_DISPLAYCHANGE => {
             let dragging =
@@ -2676,6 +2707,11 @@ unsafe extern "system" fn widget_wnd_proc(
                 2 => run_menu_action(hwnd, MenuAction::Refresh),
                 3 => run_menu_action(hwnd, MenuAction::Settings),
                 4 => run_menu_action(hwnd, MenuAction::ToggleTaskbar),
+                5 => {
+                    if !app::settings().card_mode() {
+                        run_menu_action(hwnd, MenuAction::TogglePin);
+                    }
+                }
                 _ => {}
             }
             0

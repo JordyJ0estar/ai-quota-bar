@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::Paths;
 use crate::model::{fmt_pct, Quota};
+use crate::tr;
 use crate::util::write_atomic;
 
 /// Ventana ya notificada y nivel más alto avisado en ella.
@@ -55,8 +56,9 @@ pub fn evaluate(
         if let (Some(l), Some(r)) = (level, q.reset_at) {
             if l > prev {
                 seen.insert(q.id.to_string(), Seen { reset: r, level: l });
-                lines.push(format!(
+                lines.push(tr!(
                     "{}: {} usado (reinicio {})",
+                    "{}: {} used (reset {})",
                     q.name,
                     fmt_pct(Some(q.pct)),
                     q.at
@@ -65,7 +67,7 @@ pub fn evaluate(
             }
         }
         if renewed {
-            lines.push(format!("{}: cupo renovado", q.name));
+            lines.push(tr!("{}: cupo renovado", "{}: quota renewed", q.name));
         }
     }
     lines

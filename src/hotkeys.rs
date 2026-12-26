@@ -9,15 +9,17 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_NUMPAD9, VK_PRIOR, VK_RIGHT, VK_SPACE, VK_UP,
 };
 
+use crate::lang::{self, tx, Lang, Txt};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hotkey {
     pub mods: u32, // MOD_CONTROL | MOD_ALT | MOD_SHIFT
     pub vk: u16,
 }
 
-// 0 mostrar/ocultar, 1 actualizar, 2 Ajustes, 3 barra de tareas
-pub const COUNT: usize = 4;
-pub const JSON_KEYS: [&str; COUNT] = ["toggle", "refresh", "settings", "taskbar"];
+// 0 mostrar/ocultar, 1 actualizar, 2 Ajustes, 3 barra de tareas, 4 fijar
+pub const COUNT: usize = 5;
+pub const JSON_KEYS: [&str; COUNT] = ["toggle", "refresh", "settings", "taskbar", "pin"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reject {
@@ -30,18 +32,18 @@ pub enum Reject {
 const VALID_MODS: u32 = MOD_CONTROL | MOD_ALT | MOD_SHIFT;
 const PROBE_ID: i32 = COUNT as i32 + 100;
 
-const NAMED_KEYS: [(u16, &str); 11] = [
-    (VK_SPACE, "Espacio"),
-    (VK_HOME, "Inicio"),
-    (VK_END, "Fin"),
-    (VK_PRIOR, "RePág"),
-    (VK_NEXT, "AvPág"),
-    (VK_INSERT, "Insert"),
-    (VK_DELETE, "Supr"),
-    (VK_UP, "Arriba"),
-    (VK_DOWN, "Abajo"),
-    (VK_LEFT, "Izquierda"),
-    (VK_RIGHT, "Derecha"),
+const NAMED_KEYS: [(u16, Txt); 11] = [
+    (VK_SPACE, tx("Espacio", "Space")),
+    (VK_HOME, tx("Inicio", "Home")),
+    (VK_END, tx("Fin", "End")),
+    (VK_PRIOR, tx("RePág", "PgUp")),
+    (VK_NEXT, tx("AvPág", "PgDn")),
+    (VK_INSERT, tx("Insert", "Insert")),
+    (VK_DELETE, tx("Supr", "Delete")),
+    (VK_UP, tx("Arriba", "Up")),
+    (VK_DOWN, tx("Abajo", "Down")),
+    (VK_LEFT, tx("Izquierda", "Left")),
+    (VK_RIGHT, tx("Derecha", "Right")),
 ];
 
 thread_local! {
@@ -99,7 +101,7 @@ fn parse_key(part: &str) -> Option<u16> {
     let lower = part.to_lowercase();
     NAMED_KEYS
         .iter()
-        .find(|&&(_, name)| name.to_lowercase() == lower)
+        .find(|&&(_, txt)| txt.0.to_lowercase() == lower)
         .map(|&(vk, _)| vk)
 }
 
@@ -158,41 +160,64 @@ impl Hotkey {
         }
         None
     }
+    /// Texto visible para la interfaz en el idioma indicado (Display sigue fijo en español para guardar).
+    pub fn label_for(self, lang: Lang) -> String {
+        let mut out = String::new();
+        if (self.mods & MOD_CONTROL) != 0 {
+            out.push_str(lang::pick_for(lang, tx("Ctrl", "Ctrl")));
+            out.push('+');
+        }
+        if (self.mods & MOD_ALT) != 0 {
+            out.push_str("Alt+");
+        }
+        if (self.mods & MOD_SHIFT) != 0 {
+            out.push_str(lang::pick_for(lang, tx("Mayús", "Shift")));
+            out.push('+');
+        }
+        let vk = self.vk;
+        if (b'A' as u16..=b'Z' as u16).contains(&vk) || (b'0' as u16..=b'9' as u16).contains(&vk) {
+            out.push(vk as u8 as char);
+        } else if (VK_F1..=VK_F24).contains(&vk) {
+            out.push_str(&format!("F{}", vk - VK_F1 + 1));
+        } else if (VK_NUMPAD0..=VK_NUMPAD9).contains(&vk) {
+            out.push_str(&format!("Num {}", vk - VK_NUMPAD0));
+        } else if let Some(&(_, txt)) = NAMED_KEYS.iter().find(|&&(k, _)| k == vk) {
+            out.push_str(lang::pick_for(lang, txt));
+        }
+        out
+    }
+
+    /// Texto visible del atajo en el idioma activo de la interfaz.
+    pub fn label(self) -> String {
+        self.label_for(lang::current())
+    }
 }
 
 impl fmt::Display for Hotkey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if (self.mods & MOD_CONTROL) != 0 {
-            f.write_str("Ctrl+")?;
-        }
-        if (self.mods & MOD_ALT) != 0 {
-            f.write_str("Alt+")?;
-        }
-        if (self.mods & MOD_SHIFT) != 0 {
-            f.write_str("Mayús+")?;
-        }
-        let vk = self.vk;
-        if (b'A' as u16..=b'Z' as u16).contains(&vk) || (b'0' as u16..=b'9' as u16).contains(&vk) {
-            write!(f, "{}", vk as u8 as char)
-        } else if (VK_F1..=VK_F24).contains(&vk) {
-            write!(f, "F{}", vk - VK_F1 + 1)
-        } else if (VK_NUMPAD0..=VK_NUMPAD9).contains(&vk) {
-            write!(f, "Num {}", vk - VK_NUMPAD0)
-        } else if let Some(&(_, name)) = NAMED_KEYS.iter().find(|&&(k, _)| k == vk) {
-            f.write_str(name)
-        } else {
-            Ok(())
-        }
+        f.write_str(&self.label_for(Lang::Es))
     }
 }
 
 impl Reject {
     pub fn message(self) -> &'static str {
         match self {
-            Reject::NoModifier => "Agrega Ctrl o Alt a la combinación.",
-            Reject::CtrlChar => "Taparía atajos como Ctrl+C. Agrega Mayús.",
-            Reject::AltGr => "Equivale a AltGr: no podrías escribir @ o €.",
-            Reject::Key => "Esa tecla no sirve para un atajo.",
+            Reject::NoModifier => lang::t(
+                "Agrega Ctrl o Alt a la combinación.",
+                "Add Ctrl or Alt to the shortcut.",
+            ),
+            Reject::CtrlChar => lang::t(
+                "Taparía atajos como Ctrl+C. Agrega Mayús.",
+                "Would shadow shortcuts like Ctrl+C. Add Shift.",
+            ),
+            Reject::AltGr => lang::t(
+                "Equivale a AltGr: no podrías escribir @ o €.",
+                "Same as AltGr: would block symbols like @ or €.",
+            ),
+            Reject::Key => lang::t(
+                "Esa tecla no sirve para un atajo.",
+                "That key cannot be used for a shortcut.",
+            ),
         }
     }
 }
@@ -316,5 +341,30 @@ mod tests {
         );
         assert_eq!(Hotkey::check(MOD_ALT, VK_F4), Err(Reject::Key));
         assert_eq!(Hotkey::check(MOD_ALT, VK_SPACE), Err(Reject::Key));
+    }
+
+    #[test]
+    fn saved_text_stays_canonical_while_label_translates() {
+        let cases = [
+            ("Ctrl+Mayús+Q", "Ctrl+Shift+Q"),
+            ("Ctrl+Mayús+Espacio", "Ctrl+Shift+Space"),
+            ("Ctrl+Inicio", "Ctrl+Home"),
+            ("Alt+Fin", "Alt+End"),
+            ("Alt+RePág", "Alt+PgUp"),
+            ("Ctrl+AvPág", "Ctrl+PgDn"),
+            ("Alt+Insert", "Alt+Insert"),
+            ("Ctrl+Mayús+Supr", "Ctrl+Shift+Delete"),
+            ("Ctrl+Arriba", "Ctrl+Up"),
+            ("Alt+Abajo", "Alt+Down"),
+            ("Ctrl+Izquierda", "Ctrl+Left"),
+            ("Ctrl+Alt+Derecha", "Ctrl+Alt+Right"),
+        ];
+        for (saved, en) in cases {
+            let hk = Hotkey::parse(saved).unwrap();
+            // Display (usado al guardar en JSON) no cambia con el idioma.
+            assert_eq!(hk.to_string(), saved);
+            assert_eq!(hk.label_for(Lang::Es), saved);
+            assert_eq!(hk.label_for(Lang::En), en);
+        }
     }
 }

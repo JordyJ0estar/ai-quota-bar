@@ -13,6 +13,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::config::Settings;
+use crate::lang;
 use crate::menu::{self, MenuItem, MenuPalette, PopupAnchor};
 use crate::plan::NeedsSession;
 
@@ -198,38 +199,46 @@ pub fn context_menu_items(s: &Settings, session: Option<NeedsSession>) -> Vec<Me
             icon: Some("\u{E72C}"),
             checked: false,
             disabled: false,
+            swatch: None,
         });
         items.push(MenuItem::Separator);
     }
     items.push(MenuItem::Action {
         id: IDM_SETTINGS,
-        label: "Ajustes…".to_string(),
+        label: lang::t("Ajustes…", "Settings…").to_string(),
         icon: Some("\u{E713}"),
         checked: false,
         disabled: false,
+        swatch: None,
     });
     items.push(MenuItem::Action {
         id: IDM_REFRESH,
-        label: "Actualizar".to_string(),
+        label: lang::t("Actualizar", "Refresh").to_string(),
         icon: Some("\u{E895}"),
         checked: false,
         disabled: false,
+        swatch: None,
     });
     if !s.card_mode() {
         // En modo tarjeta el widget no se fija ni se oculta.
         items.push(MenuItem::Action {
             id: IDM_PIN,
-            label: "Fijar encima de otras ventanas".to_string(),
+            label: lang::t(
+                "Fijar encima de otras ventanas",
+                "Pin on top of other windows",
+            )
+            .to_string(),
             icon: None,
             checked: s.pinned,
             disabled: false,
+            swatch: None,
         });
         let hide_label = if s.hidden {
-            "Mostrar widget"
+            lang::t("Mostrar widget", "Show widget")
         } else if s.taskbar {
-            "Ocultar widget"
+            lang::t("Ocultar widget", "Hide widget")
         } else {
-            "Ocultar en la bandeja"
+            lang::t("Ocultar en la bandeja", "Hide to tray")
         };
         items.push(MenuItem::Action {
             id: IDM_HIDE,
@@ -237,22 +246,25 @@ pub fn context_menu_items(s: &Settings, session: Option<NeedsSession>) -> Vec<Me
             icon: None,
             checked: false,
             disabled: false,
+            swatch: None,
         });
     }
     items.push(MenuItem::Action {
         id: IDM_TASKBAR,
-        label: "Mostrar en la barra de tareas".to_string(),
+        label: lang::t("Mostrar en la barra de tareas", "Show on taskbar").to_string(),
         icon: None,
         checked: s.taskbar,
         disabled: false,
+        swatch: None,
     });
     items.push(MenuItem::Separator);
     items.push(MenuItem::Action {
         id: IDM_CLOSE,
-        label: "Cerrar".to_string(),
+        label: lang::t("Cerrar", "Quit").to_string(),
         icon: Some("\u{E711}"),
         checked: false,
         disabled: false,
+        swatch: None,
     });
     items
 }

@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::config::Paths;
+use crate::lang;
 use crate::util::{now_ms, parse_iso_ms, write_atomic, Rec};
 
 const EVERY_MS: i64 = 5 * 60_000;
@@ -145,6 +146,10 @@ impl Gemini {
 
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    pub fn display_error(&self) -> Option<String> {
+        self.error.as_deref().map(localize_error)
     }
 
     pub fn age_minutes(&self, now: i64) -> i64 {
@@ -289,6 +294,21 @@ impl Gemini {
 }
 
 // --- Parte 1: agy usage --json ---
+
+fn localize_error(err: &str) -> String {
+    match err {
+        "agy no está instalado" => {
+            lang::t("agy no está instalado", "agy is not installed").to_string()
+        }
+        "agy tardó demasiado en responder" => {
+            lang::t("agy tardó demasiado en responder", "agy timed out").to_string()
+        }
+        "respuesta inesperada de agy" => {
+            lang::t("respuesta inesperada de agy", "unexpected response from agy").to_string()
+        }
+        other => other.to_string(),
+    }
+}
 
 #[derive(Deserialize)]
 struct AgyOutput {

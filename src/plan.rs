@@ -23,6 +23,8 @@ use windows_sys::Win32::Networking::WinHttp::{
 };
 
 use crate::config::Paths;
+use crate::lang;
+use crate::tr;
 use crate::util::{now_ms, parse_http_date_ms, wide_str, write_atomic};
 
 const EVERY_MS: i64 = 3 * 60_000;
@@ -232,31 +234,92 @@ pub enum NeedsSession {
 }
 
 impl NeedsSession {
-    pub fn message(self) -> &'static str {
+    fn canonical_message(self) -> &'static str {
         match self {
             Self::Renew => "la sesión de Claude venció",
             Self::Login => "no hay sesión de Claude en este equipo",
         }
     }
 
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Renew => lang::t("la sesión de Claude venció", "Claude session expired"),
+            Self::Login => lang::t(
+                "no hay sesión de Claude en este equipo",
+                "no Claude session on this PC",
+            ),
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
-            Self::Renew => "Reactivar",
-            Self::Login => "Iniciar sesión",
+            Self::Renew => lang::t("Reactivar", "Reconnect"),
+            Self::Login => lang::t("Iniciar sesión", "Sign in"),
         }
     }
 
     pub fn menu_label(self) -> &'static str {
         match self {
-            Self::Renew => "Reactivar sesión de Claude",
-            Self::Login => "Iniciar sesión en Claude",
+            Self::Renew => lang::t("Reactivar sesión de Claude", "Reconnect Claude session"),
+            Self::Login => lang::t("Iniciar sesión en Claude", "Sign in to Claude"),
         }
     }
 
     pub fn tooltip(self) -> &'static str {
         match self {
-            Self::Renew => "Envía un mensaje mínimo con Claude Code para renovar la sesión. Gasta muy poco cupo y puede iniciar la ventana de 5 horas.",
-            Self::Login => "Abre el inicio de sesión de Claude Code",
+            Self::Renew => lang::t(
+                "Envía un mensaje mínimo con Claude Code para renovar la sesión. Gasta muy poco cupo y puede iniciar la ventana de 5 horas.",
+                "Sends a minimal message with Claude Code to renew the session. Uses minimal quota and may start the 5-hour window.",
+            ),
+            Self::Login => lang::t(
+                "Abre el inicio de sesión de Claude Code",
+                "Opens Claude Code sign-in",
+            ),
+        }
+    }
+}
+
+/// Traduce un mensaje de error guardado en español al idioma activo.
+fn localize_error(err: &str) -> String {
+    match err {
+        "la sesión de Claude venció" => {
+            lang::t("la sesión de Claude venció", "Claude session expired").to_string()
+        }
+        "no hay sesión de Claude en este equipo" => lang::t(
+            "no hay sesión de Claude en este equipo",
+            "no Claude session on this PC",
+        )
+        .to_string(),
+        RENEW_CONN_ERR => lang::t(
+            "no se pudo renovar la sesión, revisa tu conexión",
+            "could not renew session, check your connection",
+        )
+        .to_string(),
+        CLAUDE_NOT_INSTALLED_ERR => lang::t(
+            "Claude Code no está instalado",
+            "Claude Code is not installed",
+        )
+        .to_string(),
+        "no se pudo contactar api.anthropic.com" => lang::t(
+            "no se pudo contactar api.anthropic.com",
+            "could not reach api.anthropic.com",
+        )
+        .to_string(),
+        other => {
+            if let Some(rest) = other
+                .strip_prefix("límite de consultas de Anthropic, reintento en ")
+                .and_then(|s| s.strip_suffix(" min"))
+            {
+                tr!(
+                    "límite de consultas de Anthropic, reintento en {} min",
+                    "Anthropic rate limit, retrying in {} min",
+                    rest
+                )
+            } else if let Some((host, code)) = other.split_once(" respondió ") {
+                tr!("{} respondió {}", "{} returned {}", host, code)
+            } else {
+                other.to_string()
+            }
         }
     }
 }
@@ -345,6 +408,10 @@ impl Plan {
 
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    pub fn display_error(&self) -> Option<String> {
+        self.error.as_deref().map(localize_error)
     }
 
     pub fn needs_session(&self) -> Option<NeedsSession> {
@@ -520,7 +587,7 @@ impl Plan {
 
     fn apply_session_err(&mut self, need: NeedsSession, now: i64) {
         self.wait = 0;
-        self.error = Some(need.message().to_string());
+        self.error = Some(need.canonical_message().to_string());
         self.needs_session = Some(need);
         self.last_err_kind = QueryErrKind::Session;
         self.next_at = now + EVERY_MS;
@@ -539,7 +606,7 @@ impl Plan {
                 if from_env {
                     // Con CLAUDE_CODE_OAUTH_TOKEN en el entorno del widget no se puede renovar con Claude Code.
                     self.wait = 0;
-                    self.error = Some(NeedsSession::Renew.message().to_string());
+                    self.error = Some(NeedsSession::Renew.canonical_message().to_string());
                     self.needs_session = None;
                     self.last_err_kind = QueryErrKind::Session;
                     self.next_at = now + EVERY_MS;

@@ -9,7 +9,9 @@ use serde_json::Value;
 use crate::claude::Claude;
 use crate::config::{Consent, Paths};
 use crate::gemini::{Gemini, GeminiBucket};
+use crate::lang;
 use crate::plan::{NeedsSession, Plan, PlanWindow};
+use crate::tr;
 use crate::util::{fmt_tokens, now_ms, parse_iso_ms, sum_tokens, LocalTz, Rec};
 
 const FIVE_H_MS: i64 = 5 * 3_600_000;
@@ -272,6 +274,10 @@ fn empty_gemini_strip() -> Strip {
     }
 }
 
+fn idle_label() -> &'static str {
+    lang::t("sin uso", "no usage")
+}
+
 fn provider_strip_and_mini(name: &str, rows: &[Row]) -> (Strip, Option<(String, Level)>) {
     let cells = rows
         .iter()
@@ -283,8 +289,9 @@ fn provider_strip_and_mini(name: &str, rows: &[Row]) -> (Strip, Option<(String, 
         })
         .collect();
     let five = rows.iter().find(|r| r.short == "5h");
+    let idle = idle_label();
     let time = five
-        .filter(|r| r.right != "sin uso")
+        .filter(|r| r.right != idle)
         .map(|r| r.right.clone())
         .unwrap_or_default();
     let mini = five.map(|r| (format!("{} {}", name, fmt_pct(r.pct)), r.level));
@@ -300,7 +307,7 @@ fn provider_strip_and_mini(name: &str, rows: &[Row]) -> (Strip, Option<(String, 
 
 fn format_reset_right(left_ms: i64, estimated: bool, idle: bool) -> String {
     if idle {
-        return "sin uso".to_string();
+        return idle_label().to_string();
     }
     let left = left_ms.max(0);
     let tilde = if estimated { "~" } else { "" };
@@ -326,7 +333,7 @@ fn clock_at(tz: &LocalTz, reset: i64, now: i64) -> String {
 /// "quedan ~X" con los tokens estimados; vacío si no hay uso o porcentaje para estimar.
 fn quedan_text(used: i64, pct: f64) -> String {
     if pct > 0.0 && used > 0 {
-        format!("quedan ~{}", fmt_tokens(est_tokens_left(used, pct)))
+        tr!("quedan ~{}", "~{} left", fmt_tokens(est_tokens_left(used, pct)))
     } else {
         String::new()
     }
@@ -341,9 +348,9 @@ fn build_local_rows(
     week: &str,
 ) -> Vec<LocalRow> {
     let periods = [
-        ("Sesión", sessions, sid),
-        ("Hoy", days, today),
-        ("Semana", weeks, week),
+        (lang::t("Sesión", "Session"), sessions, sid),
+        (lang::t("Hoy", "Today"), days, today),
+        (lang::t("Semana", "Week"), weeks, week),
     ];
     let mut out = Vec::with_capacity(3);
     for (label, map, cur_key) in periods {
@@ -366,7 +373,12 @@ fn build_local_rows(
         let avg_str = avg_total.map(fmt_tokens).unwrap_or_else(|| "-".to_string());
         let avg_out_str = avg.map(|a| fmt_tokens(a[1])).unwrap_or_else(|| "-".to_string());
         let out_str = fmt_tokens(cur[1] as f64);
-        let hint = format!("Output {} · prom {}", out_str, avg_out_str);
+        let hint = tr!(
+            "Output {} · prom {}",
+            "Output {} · avg {}",
+            out_str,
+            avg_out_str
+        );
         out.push(LocalRow {
             label: label.to_string(),
             total: fmt_tokens(cur_total as f64),
@@ -411,10 +423,10 @@ fn build_claude_row(
             short,
             pct: Some(raw_pct),
             level: limit_level(raw_pct),
-            right: "sin uso".to_string(),
+            right: idle_label().to_string(),
             left: String::new(),
             at: String::new(),
-            hint: "Sin uso en la ventana".to_string(),
+            hint: lang::t("Sin uso en la ventana", "No usage in this window").to_string(),
         });
     };
     let (reset, estimated, idle) = advance_window(recs, Some(reset_at), dur_ms, fixed_cycle, now);
@@ -428,10 +440,11 @@ fn build_claude_row(
     if estimated {
         // El porcentaje cacheado pertenece a la ventana anterior ya vencida.
         let hint = if idle {
-            "Sin uso en la ventana".to_string()
+            lang::t("Sin uso en la ventana", "No usage in this window").to_string()
         } else {
-            format!(
+            tr!(
                 "reinicio estimado con tus registros · usados en este PC {}",
+                "reset estimated from your logs · used on this PC {}",
                 fmt_tokens(used as f64)
             )
         };
@@ -454,7 +467,11 @@ fn build_claude_row(
         right,
         left: quedan_text(used, raw_pct),
         at,
-        hint: format!("usados en este PC {}", fmt_tokens(used as f64)),
+        hint: tr!(
+            "usados en este PC {}",
+            "used on this PC {}",
+            fmt_tokens(used as f64)
+        ),
     })
 }
 
@@ -481,17 +498,21 @@ fn build_gemini_row(
                         right,
                         at,
                         quedan_text(used, pct),
-                        format!("usados en este PC {}", fmt_tokens(used as f64)),
+                        tr!(
+                            "usados en este PC {}",
+                            "used on this PC {}",
+                            fmt_tokens(used as f64)
+                        ),
                     )
                 }
                 None => (right, at, String::new(), String::new()),
             }
         }
         None => (
-            "sin uso".to_string(),
+            idle_label().to_string(),
             String::new(),
             String::new(),
-            "Sin uso en la ventana".to_string(),
+            lang::t("Sin uso en la ventana", "No usage in this window").to_string(),
         ),
     };
     Row {
@@ -629,12 +650,16 @@ fn build_from_state(
 
     // Contexto de la última respuesta útil de la sesión actual (input + caché > 0).
     let context = session_context(&recs, sid)
-        .map(|ctx| format!("Contexto {}", fmt_tokens(ctx as f64)));
+        .map(|ctx| tr!("Contexto {}", "Context {}", fmt_tokens(ctx as f64)));
 
     let mut providers = Vec::new();
     let mut strip = Vec::new();
     let mut mini_parts: Vec<(String, Level)> = Vec::new();
     let mut quotas = Vec::new();
+
+    let lbl_5h = lang::t("5 horas", "5 hours");
+    let lbl_week = lang::t("Semana", "Week");
+    let short_wk = lang::t("Sem", "Wk");
 
     // --- Proveedor Claude ---
     let mut claude_rows = Vec::new();
@@ -645,43 +670,56 @@ fn build_from_state(
 
     if show.claude && consent.plan {
         claude_action = plan.needs_session();
+        let plan_err = plan.display_error();
         match plan.usage() {
             None => {
-                claude_note = Some(format!(
+                let reason = plan_err
+                    .as_deref()
+                    .unwrap_or_else(|| lang::t("todavía no se consulta", "not queried yet"));
+                claude_note = Some(tr!(
                     "Sin datos del plan: {}.",
-                    plan.error().unwrap_or("todavía no se consulta")
+                    "No plan data: {}.",
+                    reason
                 ));
                 claude_warn = true;
             }
             Some(u) => {
                 let age = plan.age_minutes(now);
-                if let Some(err) = plan.error() {
-                    claude_note = Some(format!("de hace {} min · {}", age, err));
+                if let Some(ref err) = plan_err {
+                    claude_note = Some(tr!("de hace {} min · {}", "{} min ago · {}", age, err));
                     claude_warn = true;
                 } else if age >= 4 {
-                    claude_note = Some(format!("act. hace {} min", age));
+                    claude_note = Some(tr!("act. hace {} min", "updated {} min ago", age));
                 }
                 if consent.account {
                     email = plan.email().map(|s| s.to_string());
                 }
                 if let Some(ref w) = u.five_hour {
                     if let Some(row) =
-                        build_claude_row("5 horas", "5h", w, FIVE_H_MS, false, &recs, now, &tz)
+                        build_claude_row(lbl_5h, "5h", w, FIVE_H_MS, false, &recs, now, &tz)
                     {
                         claude_rows.push(row);
                     }
                 }
                 if let Some(ref w) = u.seven_day {
                     if let Some(row) =
-                        build_claude_row("Semana", "Sem", w, SEVEN_D_MS, true, &recs, now, &tz)
+                        build_claude_row(lbl_week, short_wk, w, SEVEN_D_MS, true, &recs, now, &tz)
                     {
                         claude_rows.push(row);
                     }
                 }
                 if is_fresh(plan.error(), age) {
                     for (id, name, win) in [
-                        ("claude-5h", "Claude · 5 horas", u.five_hour.as_ref()),
-                        ("claude-sem", "Claude · Semana", u.seven_day.as_ref()),
+                        (
+                            "claude-5h",
+                            lang::t("Claude · 5 horas", "Claude · 5 hours"),
+                            u.five_hour.as_ref(),
+                        ),
+                        (
+                            "claude-sem",
+                            lang::t("Claude · Semana", "Claude · Week"),
+                            u.seven_day.as_ref(),
+                        ),
                     ] {
                         if let Some(w) = win {
                             let reset = match w.resets_at.as_deref() {
@@ -712,13 +750,13 @@ fn build_from_state(
             time: String::new(),
             cells: vec![
                 StripCell {
-                    label: "Hoy".to_string(),
+                    label: lang::t("Hoy", "Today").to_string(),
                     text: local_rows[1].total.clone(),
                     level: local_rows[1].level,
                     pct: None,
                 },
                 StripCell {
-                    label: "Sem".to_string(),
+                    label: short_wk.to_string(),
                     text: local_rows[2].total.clone(),
                     level: local_rows[2].level,
                     pct: None,
@@ -730,7 +768,7 @@ fn build_from_state(
     if show.claude {
         providers.push(Provider {
             name: "Claude".to_string(),
-            today: Some(format!("hoy {}", fmt_tokens(claude_today_total as f64))),
+            today: Some(tr!("hoy {}", "today {}", fmt_tokens(claude_today_total as f64))),
             rows: claude_rows,
             note: claude_note,
             warn: claude_warn,
@@ -746,7 +784,13 @@ fn build_from_state(
             name: "Gemini".to_string(),
             today: None,
             rows: Vec::new(),
-            note: Some("Gemini necesita permiso: Ajustes › Permisos".to_string()),
+            note: Some(
+                lang::t(
+                    "Gemini necesita permiso: Ajustes › Permisos",
+                    "Gemini needs permission: Settings › Permissions",
+                )
+                .to_string(),
+            ),
             warn: true,
             action: None,
             hint: None,
@@ -762,7 +806,7 @@ fn build_from_state(
                     sum += sum_tokens(&r.u);
                 }
             }
-            format!("hoy {}", fmt_tokens(sum as f64))
+            tr!("hoy {}", "today {}", fmt_tokens(sum as f64))
         });
 
         let mut gemini_rows = Vec::new();
@@ -770,26 +814,31 @@ fn build_from_state(
         let mut gemini_warn = false;
         let mut tp_rows = Vec::new();
 
+        let gemini_err = gemini.display_error();
         match gemini.limits() {
             None => {
-                gemini_note = Some(format!(
+                let reason = gemini_err
+                    .as_deref()
+                    .unwrap_or_else(|| lang::t("todavía no se consulta", "not queried yet"));
+                gemini_note = Some(tr!(
                     "Sin datos de Gemini: {}.",
-                    gemini.error().unwrap_or("todavía no se consulta")
+                    "No Gemini data: {}.",
+                    reason
                 ));
                 gemini_warn = true;
             }
             Some(lim) => {
                 let age = gemini.age_minutes(now);
-                if let Some(err) = gemini.error() {
-                    gemini_note = Some(format!("de hace {} min · {}", age, err));
+                if let Some(ref err) = gemini_err {
+                    gemini_note = Some(tr!("de hace {} min · {}", "{} min ago · {}", age, err));
                     gemini_warn = true;
                 } else if age >= 6 {
-                    gemini_note = Some(format!("act. hace {} min", age));
+                    gemini_note = Some(tr!("act. hace {} min", "updated {} min ago", age));
                 }
 
                 if let Some(ref b) = lim.gemini_5h {
                     gemini_rows.push(build_gemini_row(
-                        "5 horas",
+                        lbl_5h,
                         "5h",
                         b,
                         FIVE_H_MS,
@@ -800,8 +849,8 @@ fn build_from_state(
                 }
                 if let Some(ref b) = lim.gemini_weekly {
                     gemini_rows.push(build_gemini_row(
-                        "Semana",
-                        "Sem",
+                        lbl_week,
+                        short_wk,
                         b,
                         SEVEN_D_MS,
                         gemini_recs.as_deref(),
@@ -811,8 +860,16 @@ fn build_from_state(
                 }
                 if is_fresh(gemini.error(), age) {
                     for (id, name, bucket) in [
-                        ("gemini-5h", "Gemini · 5 horas", lim.gemini_5h.as_ref()),
-                        ("gemini-sem", "Gemini · Semana", lim.gemini_weekly.as_ref()),
+                        (
+                            "gemini-5h",
+                            lang::t("Gemini · 5 horas", "Gemini · 5 hours"),
+                            lim.gemini_5h.as_ref(),
+                        ),
+                        (
+                            "gemini-sem",
+                            lang::t("Gemini · Semana", "Gemini · Week"),
+                            lim.gemini_weekly.as_ref(),
+                        ),
                     ] {
                         if let Some(b) = bucket {
                             push_quota(
@@ -835,12 +892,12 @@ fn build_from_state(
                 if show_tp {
                     if let Some(ref b) = tp_5h {
                         tp_rows.push(build_gemini_row(
-                            "5 horas", "5h", b, FIVE_H_MS, None, now, &tz,
+                            lbl_5h, "5h", b, FIVE_H_MS, None, now, &tz,
                         ));
                     }
                     if let Some(ref b) = tp_wk {
                         tp_rows.push(build_gemini_row(
-                            "Semana", "Sem", b, SEVEN_D_MS, None, now, &tz,
+                            lbl_week, short_wk, b, SEVEN_D_MS, None, now, &tz,
                         ));
                     }
                 }
@@ -870,7 +927,8 @@ fn build_from_state(
 
         if !tp_rows.is_empty() {
             providers.push(Provider {
-                name: "Claude y GPT (Antigravity)".to_string(),
+                name: lang::t("Claude y GPT (Antigravity)", "Claude & GPT (Antigravity)")
+                    .to_string(),
                 today: None,
                 rows: tp_rows,
                 note: None,
@@ -881,7 +939,8 @@ fn build_from_state(
         }
     }
 
-    let footer = format!("act. {:02}:{:02}", local_now.hour, local_now.minute);
+    let hhmm = format!("{:02}:{:02}", local_now.hour, local_now.minute);
+    let footer = tr!("act. {}", "upd. {}", hhmm);
 
     let (mini, mini_pct, mini_level, tray) = if !mini_parts.is_empty() {
         let text = mini_parts
@@ -896,11 +955,16 @@ fn build_from_state(
             .unwrap_or(Level::None);
         (text.clone(), String::new(), worst, text)
     } else if show.claude {
-        let m = format!("Hoy {}", local_rows[1].total);
+        let m = tr!("Hoy {}", "Today {}", local_rows[1].total);
         let t = if local_rows[1].pct == "-" {
             m.clone()
         } else {
-            format!("Hoy {} · {} vs prom", local_rows[1].total, local_rows[1].pct)
+            tr!(
+                "Hoy {} · {} vs prom",
+                "Today {} · {} vs avg",
+                local_rows[1].total,
+                local_rows[1].pct
+            )
         };
         (m, local_rows[1].pct.clone(), local_rows[1].level, t)
     } else {

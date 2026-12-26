@@ -9,14 +9,18 @@ use std::time::Instant;
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, ClientToScreen, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint,
-    GetDC, GetDeviceCaps, GetMonitorInfoW, InvalidateRect, MonitorFromWindow, ReleaseDC,
-    SetBkColor, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
-    DEFAULT_PITCH, FF_DONTCARE, FW_NORMAL, HBRUSH, HDC, HFONT, HGDIOBJ, LOGFONTW, LOGPIXELSY,
-    MONITORINFO, MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SRCCOPY,
+    BeginPaint, BitBlt, ClientToScreen, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW,
+    EndPaint, FillRect, GetDC, GetDeviceCaps, GetMonitorInfoW, InvalidateRect, MonitorFromWindow,
+    ReleaseDC, SelectObject, SetBkColor, SetBkMode, SetTextColor, CLEARTYPE_QUALITY,
+    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
+    DT_SINGLELINE, DT_TOP, FF_DONTCARE, FW_NORMAL, HBRUSH, HDC, HFONT, HGDIOBJ, LOGFONTW,
+    LOGPIXELSY, MONITORINFO, MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SRCCOPY,
+    TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Controls::{EM_LIMITTEXT, EM_SETCUEBANNER, WM_MOUSELEAVE};
+use windows_sys::Win32::UI::Controls::{
+    EM_GETRECT, EM_LIMITTEXT, EM_SETCUEBANNER, WM_MOUSELEAVE,
+};
 use windows_sys::Win32::UI::Controls::Dialogs::{
     ChooseFontW, CF_FORCEFONTEXIST, CF_INITTOLOGFONTSTRUCT, CF_NOSCRIPTSEL, CF_NOVERTFONTS,
     CF_SCREENFONTS, CF_TTONLY, CHOOSEFONTW,
@@ -32,48 +36,144 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect,
-    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsWindow, KillTimer, LoadCursorW,
-    LoadImageW, MessageBoxW, MoveWindow, RegisterClassExW, SendMessageW, SetCursor,
-    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-    CS_HREDRAW, CS_VREDRAW, EN_CHANGE, EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, ES_LEFT,
-    ES_UPPERCASE, GCLP_HICON, GWLP_WNDPROC, HICON, HMENU, HTCLIENT, IDC_ARROW, IDC_CROSS, IDC_HAND,
-    IDC_IBEAM, IDYES, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, MB_ICONQUESTION, MB_ICONWARNING,
-    MB_YESNO, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNA, SW_SHOWNORMAL,
+    GetForegroundWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, HideCaret,
+    IsWindow, KillTimer, LoadCursorW, LoadImageW, MessageBoxW, MoveWindow, RegisterClassExW,
+    SendMessageW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
+    SetWindowTextW, ShowCaret, ShowWindow, CS_HREDRAW, CS_VREDRAW, EN_CHANGE, EN_KILLFOCUS,
+    EN_SETFOCUS, ES_AUTOHSCROLL, ES_LEFT, ES_UPPERCASE, GCLP_HICON, GWLP_WNDPROC, HICON, HMENU,
+    HTCLIENT, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDYES, IMAGE_ICON, LR_DEFAULTSIZE,
+    LR_SHARED, MB_ICONQUESTION, MB_ICONWARNING, MB_YESNO, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNA, SW_SHOWNORMAL,
     TPM_LEFTALIGN, TPM_TOPALIGN, TPM_VERTICAL, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND,
     WM_CTLCOLOREDIT, WM_DPICHANGED, WM_DRAWITEM, WM_ERASEBKGND, WM_GETICON, WM_KEYDOWN,
     WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MEASUREITEM, WM_MENUCHAR,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_SETFONT, WM_SETICON, WM_SYSCHAR, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW,
-    WNDPROC, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_OVERLAPPED,
-    WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCDESTROY, WM_PAINT, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT, WM_SETICON, WM_SYSCHAR, WM_SYSKEYDOWN, WM_TIMER,
+    WNDCLASSEXW, WNDPROC, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_EX_TOPMOST,
+    WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 
 use crate::anim::{self, Anims, FAST_MS, FRAME_MS, MOVE_MS};
 use crate::app;
-use crate::config::{is_hex, Consent, Paths, Settings, Startup, THEMES};
+use crate::config::{self, is_hex, Consent, Paths, Settings, Startup, THEMES};
 use crate::gfx::{self, Align, Bitmap, Canvas, Color, Font, Logo, Rect, Weight};
 use crate::hotkeys::{self, Hotkey};
-use crate::menu::{self, MenuItem, MenuPalette, PopupAnchor};
+use crate::lang::{self, tx, Lang, Txt};
+use crate::menu::{self, MenuItem, MenuPalette, MenuSwatch, PopupAnchor};
 use crate::model::Level;
-use crate::util::wide_str;
+use crate::tr;
+use crate::util::{self, wide_str};
 use crate::version;
 use crate::widget;
 
-// Paleta Sk de Ajustes.cs.
-const C_BG: Color = Color::rgb(0x26, 0x26, 0x24);
-const C_SIDE: Color = Color::rgb(0x1F, 0x1E, 0x1D);
-const C_TEXT: Color = Color::rgb(0xF5, 0xF4, 0xEF);
-const C_MUTED: Color = Color::rgb(0xA3, 0xA3, 0xA3);
-const C_LINE: Color = Color::rgb(0x3A, 0x3A, 0x38);
-const C_ACCENT: Color = Color::rgb(0x00, 0x9C, 0xA6);
-const C_CTRL: Color = Color::rgb(0x30, 0x30, 0x2E);
-const C_HOVER: Color = Color::rgb(0x3A, 0x3A, 0x37);
-const C_ACTIVE: Color = Color::rgb(0x45, 0x45, 0x3F);
-const C_OFF: Color = Color::rgb(0x5A, 0x5A, 0x55);
-const C_DANGER: Color = Color::rgb(0xE5, 0x48, 0x4D);
-const C_ERROR: Color = Color::rgb(0xF4, 0x82, 0x82);
-const C_NAV_HOVER: Color = Color::rgb(42, 42, 40);
-const C_NAV_IDLE: Color = Color::rgb(220, 220, 214);
+/// Paleta resuelta de la ventana de Ajustes según el modo y el color de barra activo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Palette {
+    pub dark: bool,
+    pub bg: Color,
+    pub side: Color,
+    pub text: Color,
+    pub muted: Color,
+    pub line: Color,
+    pub accent: Color,
+    pub ctrl: Color,
+    pub hover: Color,
+    pub active: Color,
+    pub off: Color,
+    pub danger: Color,
+    pub error: Color,
+    pub nav_hover: Color,
+    pub nav_idle: Color,
+}
+
+impl Palette {
+    pub(crate) fn for_mode(dark: bool, bar: Color) -> Self {
+        let mut p = if dark {
+            Self {
+                dark: true,
+                bg: Color::rgb(0x26, 0x26, 0x24),
+                side: Color::rgb(0x1F, 0x1E, 0x1D),
+                text: Color::rgb(0xF5, 0xF4, 0xEF),
+                muted: Color::rgb(0xA3, 0xA3, 0xA3),
+                line: Color::rgb(0x3A, 0x3A, 0x38),
+                accent: Color::rgb(0x00, 0x9C, 0xA6),
+                ctrl: Color::rgb(0x30, 0x30, 0x2E),
+                hover: Color::rgb(0x3A, 0x3A, 0x37),
+                active: Color::rgb(0x45, 0x45, 0x3F),
+                off: Color::rgb(0x5A, 0x5A, 0x55),
+                danger: Color::rgb(0xE5, 0x48, 0x4D),
+                error: Color::rgb(0xF4, 0x82, 0x82),
+                nav_hover: Color::rgb(42, 42, 40),
+                nav_idle: Color::rgb(220, 220, 214),
+            }
+        } else {
+            Self {
+                dark: false,
+                bg: Color::rgb(0xFA, 0xF9, 0xF5),
+                side: Color::rgb(0xF1, 0xEF, 0xE8),
+                text: Color::rgb(0x1F, 0x1E, 0x1D),
+                muted: Color::rgb(0x65, 0x64, 0x5F),
+                line: Color::rgb(0xDE, 0xDB, 0xD1),
+                accent: Color::rgb(0x00, 0x68, 0x6F),
+                ctrl: Color::rgb(0xFF, 0xFF, 0xFF),
+                hover: Color::rgb(0xE4, 0xE1, 0xD6),
+                active: Color::rgb(0xD8, 0xD4, 0xC7),
+                off: Color::rgb(0x8F, 0x8C, 0x82),
+                danger: Color::rgb(0xC0, 0x32, 0x3A),
+                error: Color::rgb(0xB3, 0x26, 0x1E),
+                nav_hover: Color::rgb(0xEA, 0xE7, 0xDD),
+                nav_idle: Color::rgb(0x3D, 0x3C, 0x38),
+            }
+        };
+        p.accent = util::readable_accent(bar, p.bg, p.text);
+        p
+    }
+
+    pub(crate) fn from_settings(s: &Settings) -> Self {
+        let dark = s.is_dark();
+        let fallback_bar = if dark {
+            Color::rgb(0x00, 0x9C, 0xA6)
+        } else {
+            Color::rgb(0x00, 0x68, 0x6F)
+        };
+        let bar = s
+            .colors
+            .get("bar")
+            .and_then(|h| Color::from_hex(h))
+            .unwrap_or(fallback_bar);
+        Self::for_mode(dark, bar)
+    }
+}
+
+/// Paleta de menús desplegables de Ajustes.
+pub fn dropdown_palette(s: &Settings) -> MenuPalette {
+    let p = Palette::from_settings(s);
+    let accent = util::readable_accent(p.accent, p.ctrl, p.text);
+    MenuPalette::new(p.ctrl, p.text, accent, p.muted)
+}
+
+/// Entradas del selector de tema con la muestra de colores de cada tema.
+pub fn theme_dropdown_items(s: &Settings) -> Vec<MenuItem> {
+    THEMES
+        .iter()
+        .enumerate()
+        .map(|(i, &(id, cols))| {
+            let swatch = Some(MenuSwatch {
+                bg: Color::from_hex(cols[0]).unwrap_or(Color::BLACK),
+                bar: Color::from_hex(cols[2]).unwrap_or(Color::WHITE),
+                accent: Color::from_hex(cols[3]).unwrap_or(Color::WHITE),
+            });
+            MenuItem::Action {
+                id: (i + 1) as u32,
+                label: config::theme_label(id).to_string(),
+                icon: None,
+                checked: s.theme.as_deref() == Some(id),
+                disabled: false,
+                swatch,
+            }
+        })
+        .collect()
+}
 
 // Glifos de Segoe MDL2 Assets (idénticos a Ajustes.cs).
 const G_CHEVRON: &str = "\u{E70D}";
@@ -97,16 +197,21 @@ const BASE_H: f32 = 640.0;
 const SIDE_W: f32 = 220.0;
 
 const COLOR_KEYS: [&str; 3] = ["fg", "bg", "bar"];
-const NAV_ITEMS: [(&str, &str, usize); 6] = [
-    ("Apariencia", G_APARIENCIA, 0),
-    ("Colores", G_COLORES, 0),
-    ("Ventana", G_VENTANA, 0),
-    ("Avisos", G_AVISOS, 0),
-    ("Atajos", G_ATAJOS, 0),
-    ("Permisos", G_PERMISOS, 1),
+const STYLE_VALUES: [&str; 2] = ["moderno", "clasico"];
+const MODE_VALUES: [&str; 3] = ["auto", "claro", "oscuro"];
+const NAV_ITEMS: [(Txt, &str, usize); 6] = [
+    (tx("Apariencia", "Appearance"), G_APARIENCIA, 0),
+    (tx("Colores", "Colors"), G_COLORES, 0),
+    (tx("Ventana", "Window"), G_VENTANA, 0),
+    (tx("Avisos", "Alerts"), G_AVISOS, 0),
+    (tx("Atajos", "Shortcuts"), G_ATAJOS, 0),
+    (tx("Permisos", "Permissions"), G_PERMISOS, 1),
 ];
 pub const PAGES: usize = NAV_ITEMS.len();
-const NAV_GROUPS: [&str; 2] = ["Preferencias", "Privacidad"];
+const NAV_GROUPS: [Txt; 2] = [
+    tx("Preferencias", "Preferences"),
+    tx("Privacidad", "Privacy"),
+];
 
 const ID_EDIT_SEARCH: usize = 101;
 const ID_EDIT_HEX: usize = 102;
@@ -114,8 +219,8 @@ const TIMER_ANIM: usize = 1;
 const CLASS_NAME: &str = "AIQuotaBarSettingsWindow";
 const APP_TITLE: &str = "AI Quota Bar";
 const APP_VERSION_LABEL: &str = concat!("AI Quota Bar ", env!("CARGO_PKG_VERSION"));
-const NEW_VERSION_LABEL: &str = "Hay una versión nueva";
-const WIN_TITLE: &str = "Ajustes · AI Quota Bar";
+const NEW_VERSION_LABEL: Txt = tx("Hay una versión nueva", "New version available");
+const WIN_TITLE: Txt = tx("Ajustes · AI Quota Bar", "Settings · AI Quota Bar");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RowId {
@@ -123,6 +228,8 @@ enum RowId {
     Theme,
     Font,
     Opacity,
+    Mode,
+    Language,
     ResetLook,
     ColorTarget,
     Favorites,
@@ -147,206 +254,344 @@ enum RowId {
 
 struct RowSpec {
     id: RowId,
-    title: &'static str,
-    desc: &'static str,
-    keywords: &'static str,
+    title: Txt,
+    desc: Txt,
+    keywords: (&'static str, &'static str),
     line: bool,
 }
 
-const ALL_ROWS: [RowSpec; 27] = [
+const ALL_ROWS: [RowSpec; 30] = [
     // Apariencia
     RowSpec {
         id: RowId::Style,
-        title: "Estilo",
-        desc: "Moderno: límites de cada IA con barra. Clásico: agrega la tabla con promedios y output.",
-        keywords: "",
+        title: tx("Estilo", "Style"),
+        desc: tx(
+            "Moderno: límites de cada IA con barra. Clásico: agrega la tabla con promedios y output.",
+            "Modern: each AI's limits with bars. Classic: adds the table with averages and output.",
+        ),
+        keywords: ("", ""),
         line: true,
     },
     RowSpec {
         id: RowId::Theme,
-        title: "Tema",
-        desc: "Colores del widget. Si cambias un color a mano, el tema pasa a Personalizado.",
-        keywords: "",
+        title: tx("Tema", "Theme"),
+        desc: tx(
+            "Colores del widget. Si cambias un color a mano, el tema pasa a Personalizado.",
+            "Widget colors. Editing a color manually switches the theme to Custom.",
+        ),
+        keywords: ("", ""),
         line: true,
     },
     RowSpec {
         id: RowId::Font,
-        title: "Fuente",
-        desc: "Familia y tamaño del texto del widget. Una monoespaciada alinea mejor las columnas.",
-        keywords: "letra tipografia",
+        title: tx("Fuente", "Font"),
+        desc: tx(
+            "Familia y tamaño del texto del widget. Una monoespaciada alinea mejor las columnas.",
+            "Font family and size for the widget. A monospace font aligns columns better.",
+        ),
+        keywords: ("letra tipografia", "typeface typography"),
         line: true,
     },
     RowSpec {
         id: RowId::Opacity,
-        title: "Transparencia",
-        desc: "Deja ver lo que hay detrás del widget.",
-        keywords: "opacidad",
+        title: tx("Transparencia", "Transparency"),
+        desc: tx(
+            "Deja ver lo que hay detrás del widget.",
+            "Lets you see what is behind the widget.",
+        ),
+        keywords: ("opacidad", "opacity"),
+        line: true,
+    },
+    RowSpec {
+        id: RowId::Mode,
+        title: tx("Modo de Ajustes", "Settings mode"),
+        desc: tx(
+            "Colores de esta ventana. Automático sigue a Windows. El widget conserva su tema.",
+            "Colors of this window. Automatic follows Windows. The widget keeps its theme.",
+        ),
+        keywords: ("modo claro oscuro noche", "mode light dark night"),
+        line: true,
+    },
+    RowSpec {
+        id: RowId::Language,
+        title: tx("Idioma", "Language"),
+        desc: tx(
+            "Automático usa el idioma de Windows.",
+            "Automatic follows your Windows language.",
+        ),
+        keywords: (
+            "idioma language lengua spanish ingles Español English 中文（简体） हिन्दी Português (Brasil) Français Русский Deutsch 日本語",
+            "",
+        ),
         line: true,
     },
     RowSpec {
         id: RowId::ResetLook,
-        title: "Restablecer apariencia",
-        desc: "Vuelve al estilo y al tema por defecto. No toca fijar, minimizar ni tus favoritos.",
-        keywords: "",
+        title: tx("Restablecer apariencia", "Reset appearance"),
+        desc: tx(
+            "Vuelve al estilo y al tema por defecto. No toca fijar, minimizar ni tus favoritos.",
+            "Restores the default style and theme. Keeps pin, minimize, and your favorites.",
+        ),
+        keywords: ("", ""),
         line: false,
     },
     // Colores
     RowSpec {
         id: RowId::ColorTarget,
-        title: "Color que editas",
-        desc: "La rueda da tono y saturación; la barra, brillo.",
-        keywords: "texto fondo barras rueda hex rgb",
+        title: tx("Color que editas", "Color to edit"),
+        desc: tx(
+            "La rueda da tono y saturación; la barra, brillo.",
+            "The wheel sets hue and saturation; the bar sets brightness.",
+        ),
+        keywords: (
+            "texto fondo barras rueda hex rgb",
+            "text background bars wheel hex rgb",
+        ),
         line: true,
     },
     RowSpec {
         id: RowId::Favorites,
-        title: "Favoritos",
-        desc: "Clic aplica el favorito al color que editas; clic derecho lo quita. Hasta 24.",
-        keywords: "guardar",
+        title: tx("Favoritos", "Favorites"),
+        desc: tx(
+            "Clic aplica el favorito al color que editas; clic derecho lo quita. Hasta 24.",
+            "Click applies a favorite to the edited color; right-click removes it. Up to 24.",
+        ),
+        keywords: ("guardar", "save"),
         line: false,
     },
     // Ventana
     RowSpec {
         id: RowId::Taskbar,
-        title: "Mostrar en la barra de tareas",
-        desc: "Una tira junto al reloj con los límites de 5 horas y semanal de cada IA. Al pasar el mouse muestra el widget; un clic lo deja abierto; clic derecho abre el menú.",
-        keywords: "taskbar barra reloj bandeja",
+        title: tx("Mostrar en la barra de tareas", "Show on taskbar"),
+        desc: tx(
+            "Una tira junto al reloj con los límites de 5 horas y semanal de cada IA. Al pasar el mouse muestra el widget; un clic lo deja abierto; clic derecho abre el menú.",
+            "A strip next to the clock with 5-hour and weekly limits for each AI. Hover shows the widget; click keeps it open; right-click opens the menu.",
+        ),
+        keywords: ("taskbar barra reloj bandeja", "taskbar strip clock tray"),
         line: true,
     },
     RowSpec {
         id: RowId::KeepFloating,
-        title: "Mantener también el widget flotante",
-        desc: "El widget queda siempre a la vista donde lo dejes, también en otro monitor. Un clic en la tira lo trae al frente.",
-        keywords: "monitor pantalla segundo celular panel",
+        title: tx("Mantener también el widget flotante", "Also keep floating widget"),
+        desc: tx(
+            "El widget queda siempre a la vista donde lo dejes, también en otro monitor. Un clic en la tira lo trae al frente.",
+            "Keeps the widget visible wherever you place it, even on another monitor. Clicking the strip brings it to front.",
+        ),
+        keywords: (
+            "monitor pantalla segundo celular panel",
+            "monitor screen second display panel",
+        ),
         line: true,
     },
     RowSpec {
         id: RowId::Pinned,
-        title: "Fijar encima de otras ventanas",
-        desc: "El widget queda sobre las demás ventanas. Para ocultarlo en la bandeja hay que soltarlo.",
-        keywords: "",
+        title: tx("Fijar encima de otras ventanas", "Pin on top of other windows"),
+        desc: tx(
+            "El widget queda sobre las demás ventanas. Para ocultarlo en la bandeja hay que soltarlo.",
+            "Keeps the widget above other windows. Unpin it first to hide it to the tray.",
+        ),
+        keywords: ("", "always on top"),
         line: true,
     },
     RowSpec {
         id: RowId::Minimized,
-        title: "Mostrar minimizado",
-        desc: "Una sola línea con el plan de 5 horas y el semanal, o el total de hoy.",
-        keywords: "",
+        title: tx("Mostrar minimizado", "Show minimized"),
+        desc: tx(
+            "Una sola línea con el plan de 5 horas y el semanal, o el total de hoy.",
+            "A single line with 5-hour and weekly quota, or today's total.",
+        ),
+        keywords: ("", "compact"),
         line: false,
     },
     RowSpec {
         id: RowId::ShowClaude,
-        title: "Mostrar Claude",
-        desc: "Sus límites y tokens en el widget y en la tira.",
-        keywords: "ocultar desactivar ia",
+        title: tx("Mostrar Claude", "Show Claude"),
+        desc: tx(
+            "Sus límites y tokens en el widget y en la tira.",
+            "Its limits and tokens in the widget and strip.",
+        ),
+        keywords: ("ocultar desactivar ia", "hide disable ai"),
         line: true,
     },
     RowSpec {
         id: RowId::ShowGemini,
-        title: "Mostrar Gemini",
-        desc: "Sus límites y tokens de Antigravity. Necesita el permiso de Gemini.",
-        keywords: "ocultar desactivar ia",
+        title: tx("Mostrar Gemini", "Show Gemini"),
+        desc: tx(
+            "Sus límites y tokens de Antigravity. Necesita el permiso de Gemini.",
+            "Its limits and tokens from Antigravity. Requires Gemini permission.",
+        ),
+        keywords: ("ocultar desactivar ia", "hide disable ai"),
         line: false,
     },
     RowSpec {
         id: RowId::Startup,
-        title: "Abrir al iniciar sesión",
-        desc: "Abre el widget al entrar a Windows y lo aprueba en Aplicaciones de inicio. Si lo dejaste oculto, arranca en la bandeja.",
-        keywords: "arranque windows",
+        title: tx("Abrir al iniciar sesión", "Start at sign-in"),
+        desc: tx(
+            "Abre el widget al entrar a Windows y lo aprueba en Aplicaciones de inicio. Si lo dejaste oculto, arranca en la bandeja.",
+            "Opens the widget when you sign in to Windows and approves it in Startup apps. If left hidden, it starts in the tray.",
+        ),
+        keywords: ("arranque windows", "startup boot windows"),
         line: false,
     },
     // Avisos
     RowSpec {
         id: RowId::Notify,
-        title: "Avisar cuando quede poco cupo",
-        desc: "Notificación de Windows cuando Claude o Gemini pasan cada nivel de uso, en 5 horas o en la semana, y otra cuando ese cupo se renueva.",
-        keywords: "notificacion alerta limite",
+        title: tx("Avisar cuando quede poco cupo", "Alert when quota runs low"),
+        desc: tx(
+            "Notificación de Windows cuando Claude o Gemini pasan cada nivel de uso, en 5 horas o en la semana, y otra cuando ese cupo se renueva.",
+            "Windows notification when Claude or Gemini crosses each usage threshold, for 5-hour or weekly quota, and again when that quota renews.",
+        ),
+        keywords: ("notificacion alerta limite", "notification alert limit quota"),
         line: true,
     },
     RowSpec {
         id: RowId::NotifyFirst,
-        title: "Primer aviso",
-        desc: "Porcentaje usado que lanza el primer aviso.",
-        keywords: "notificacion umbral nivel",
+        title: tx("Primer aviso", "First alert"),
+        desc: tx(
+            "Porcentaje usado que lanza el primer aviso.",
+            "Used percentage that triggers the first alert.",
+        ),
+        keywords: ("notificacion umbral nivel", "notification threshold level"),
         line: true,
     },
     RowSpec {
         id: RowId::NotifySecond,
-        title: "Segundo aviso",
-        desc: "Si coincide con el primero, llega uno solo.",
-        keywords: "notificacion umbral nivel",
+        title: tx("Segundo aviso", "Second alert"),
+        desc: tx(
+            "Si coincide con el primero, llega uno solo.",
+            "If equal to the first, only one alert is sent.",
+        ),
+        keywords: ("notificacion umbral nivel", "notification threshold level"),
         line: false,
     },
     RowSpec {
         id: RowId::CheckUpdates,
-        title: "Avisar si hay una versión nueva",
-        desc: "Una vez al día pregunta a api.github.com cuál es la última versión. No envía datos tuyos (GitHub ve tu IP, como cualquier web) y no descarga ni instala nada.",
-        keywords: "actualizar actualizacion github internet",
+        title: tx("Avisar si hay una versión nueva", "Check for new versions"),
+        desc: tx(
+            "Una vez al día pregunta a api.github.com cuál es la última versión. No envía datos tuyos (GitHub ve tu IP, como cualquier web) y no descarga ni instala nada.",
+            "Checks api.github.com once a day for the latest version. Sends no personal data (GitHub sees your IP, like any website) and never downloads or installs anything.",
+        ),
+        keywords: (
+            "actualizar actualizacion github internet",
+            "update updates release github internet",
+        ),
         line: false,
     },
     // Atajos
     RowSpec {
         id: RowId::Hotkey(0),
-        title: "Mostrar u ocultar el widget",
-        desc: "En la barra de tareas, abre o cierra la tarjeta.",
-        keywords: "atajo teclado tecla combinacion",
+        title: tx("Mostrar u ocultar el widget", "Show or hide widget"),
+        desc: tx(
+            "En la barra de tareas, abre o cierra la tarjeta.",
+            "On the taskbar, opens or closes the card.",
+        ),
+        keywords: (
+            "atajo teclado tecla combinacion",
+            "shortcut hotkey keyboard key",
+        ),
         line: true,
     },
     RowSpec {
         id: RowId::Hotkey(1),
-        title: "Actualizar ahora",
-        desc: "Vuelve a consultar los límites.",
-        keywords: "atajo teclado tecla combinacion",
+        title: tx("Actualizar ahora", "Refresh now"),
+        desc: tx(
+            "Vuelve a consultar los límites.",
+            "Queries limits again.",
+        ),
+        keywords: (
+            "atajo teclado tecla combinacion",
+            "shortcut hotkey keyboard key",
+        ),
         line: true,
     },
     RowSpec {
         id: RowId::Hotkey(2),
-        title: "Abrir Ajustes",
-        desc: "Trae esta ventana al frente.",
-        keywords: "atajo teclado tecla combinacion",
+        title: tx("Abrir Ajustes", "Open Settings"),
+        desc: tx(
+            "Trae esta ventana al frente.",
+            "Brings this window to front.",
+        ),
+        keywords: (
+            "atajo teclado tecla combinacion",
+            "shortcut hotkey keyboard key",
+        ),
         line: true,
     },
     RowSpec {
         id: RowId::Hotkey(3),
-        title: "Mostrar en la barra de tareas",
-        desc: "Cambia entre la tira y el widget flotante.",
-        keywords: "atajo teclado tecla combinacion",
+        title: tx("Mostrar en la barra de tareas", "Show on taskbar"),
+        desc: tx(
+            "Cambia entre la tira y el widget flotante.",
+            "Switches between the strip and the floating widget.",
+        ),
+        keywords: (
+            "atajo teclado tecla combinacion",
+            "shortcut hotkey keyboard key",
+        ),
+        line: true,
+    },
+    RowSpec {
+        id: RowId::Hotkey(4),
+        title: tx("Fijar encima de otras ventanas", "Pin on top of other windows"),
+        desc: tx(
+            "Fija o suelta el widget flotante.",
+            "Pins or unpins the floating widget.",
+        ),
+        keywords: (
+            "atajo teclado tecla combinacion",
+            "shortcut hotkey keyboard key",
+        ),
         line: false,
     },
     // Permisos
     RowSpec {
         id: RowId::Usage,
-        title: "Uso de tokens de este PC",
-        desc: "Necesario. Solo lee contadores de tokens y fechas; el contenido de tus conversaciones se descarta.",
-        keywords: "",
+        title: tx("Uso de tokens de este PC", "Token usage on this PC"),
+        desc: tx(
+            "Necesario. Solo lee contadores de tokens y fechas; el contenido de tus conversaciones se descarta.",
+            "Required. Only reads token counts and timestamps; conversation content is discarded.",
+        ),
+        keywords: ("", ""),
         line: true,
     },
     RowSpec {
         id: RowId::Account,
-        title: "Mostrar mi cuenta",
-        desc: "Email y organización de la cuenta de Claude conectada en este equipo.",
-        keywords: "email",
+        title: tx("Mostrar mi cuenta", "Show my account"),
+        desc: tx(
+            "Email y organización de la cuenta de Claude conectada en este equipo.",
+            "Email and organization of the Claude account signed in on this PC.",
+        ),
+        keywords: ("email", "email"),
         line: true,
     },
     RowSpec {
         id: RowId::Plan,
-        title: "Límites reales del plan",
-        desc: "Usa el token de sesión de Claude Code solo en memoria para consultar api.anthropic.com, igual que /usage.",
-        keywords: "token limite",
+        title: tx("Límites reales del plan", "Real plan limits"),
+        desc: tx(
+            "Usa el token de sesión de Claude Code solo en memoria para consultar api.anthropic.com, igual que /usage.",
+            "Uses the Claude Code session token in memory only to query api.anthropic.com, just like /usage.",
+        ),
+        keywords: ("token limite", "token limit"),
         line: true,
     },
     RowSpec {
         id: RowId::Gemini,
-        title: "Límites y tokens de Gemini",
-        desc: "Ejecuta agy usage para leer los límites y lee los contadores locales de Antigravity. No lee tus credenciales.",
-        keywords: "gemini antigravity agy limite",
+        title: tx("Límites y tokens de Gemini", "Gemini limits and tokens"),
+        desc: tx(
+            "Ejecuta agy usage para leer los límites y lee los contadores locales de Antigravity. No lee tus credenciales.",
+            "Runs agy usage to read limits and reads local Antigravity counters. Never reads your credentials.",
+        ),
+        keywords: ("gemini antigravity agy limite", "gemini antigravity agy limit"),
         line: false,
     },
     RowSpec {
         id: RowId::Revoke,
-        title: "Revocar todos los permisos",
-        desc: "Borra permisos y cachés del widget y lo cierra. Al abrirlo de nuevo te volverá a preguntar.",
-        keywords: "",
+        title: tx("Revocar todos los permisos", "Revoke all permissions"),
+        desc: tx(
+            "Borra permisos y cachés del widget y lo cierra. Al abrirlo de nuevo te volverá a preguntar.",
+            "Deletes widget permissions and caches and quits. Next time you open it, it will ask again.",
+        ),
+        keywords: ("", ""),
         line: false,
     },
 ];
@@ -374,12 +619,11 @@ enum HitTarget {
     Nav(usize),
     NewVersion,
     Close,
-    StyleSeg(usize),
-    ThemeBtn,
+    Seg(RowId, usize),
+    DropBtn(RowId),
     FontBtn,
     Slider(RowId),
     ResetBtn,
-    ColorSeg(usize),
     Wheel,
     Bright,
     HexBox,
@@ -408,8 +652,7 @@ enum AnimKey {
     Press(HitTarget),
     Toggle(RowId),
     Nav,
-    Style,
-    ColorTarget,
+    Seg(RowId),
     Slider(RowId),
 }
 
@@ -417,7 +660,8 @@ enum AnimKey {
 enum Action {
     None,
     ChangeStyle(&'static str),
-    OpenThemeMenu(Rect),
+    ChangeMode(&'static str),
+    OpenDropdown(RowId, Rect),
     PickFont,
     ChangeOpacity(f64),
     ResetLook,
@@ -466,16 +710,17 @@ struct Fonts {
 impl Fonts {
     fn new(scale: f32, user_font: &str) -> Self {
         let pt = |p: f32| (p * (96.0 / 72.0) * scale).round();
+        let ui = gfx::ui_font_family(lang::current());
         Self {
             scale,
-            title: Font::new("Segoe UI", pt(15.0), Weight::SemiBold),
-            group: Font::new("Segoe UI", pt(11.0), Weight::SemiBold),
-            row_title: Font::new("Segoe UI", pt(10.0), Weight::SemiBold),
-            desc: Font::new("Segoe UI", pt(9.0), Weight::Regular),
-            body: Font::new("Segoe UI", pt(9.5), Weight::Regular),
+            title: Font::new(ui, pt(15.0), Weight::SemiBold),
+            group: Font::new(ui, pt(11.0), Weight::SemiBold),
+            row_title: Font::new(ui, pt(10.0), Weight::SemiBold),
+            desc: Font::new(ui, pt(9.0), Weight::Regular),
+            body: Font::new(ui, pt(9.5), Weight::Regular),
             mono: Font::new("Consolas", pt(10.0), Weight::Regular),
             glyph: Font::new("Segoe MDL2 Assets", pt(11.0), Weight::Regular),
-            small: Font::new("Segoe UI", pt(9.0), Weight::Regular),
+            small: Font::new(ui, pt(9.0), Weight::Regular),
             font_btn: Font::new(user_font, pt(10.0), Weight::Regular),
             font_btn_family: user_font.to_string(),
         }
@@ -577,11 +822,64 @@ fn fold(s: &str) -> String {
             'ñ' => 'n',
             'ç' => 'c',
             'ý' | 'ÿ' => 'y',
+            'ё' => 'е',
             other => other,
         };
         out.push(base);
     }
     out
+}
+
+/// Comprueba si la fila coincide con la búsqueda en español, inglés o el idioma activo.
+fn row_matches(spec: &RowSpec, q_folded: &str) -> bool {
+    let hay = fold(&format!(
+        "{} {} {} {} {} {} {} {}",
+        spec.title.0,
+        spec.title.1,
+        lang::pick(spec.title),
+        spec.desc.0,
+        spec.desc.1,
+        lang::pick(spec.desc),
+        spec.keywords.0,
+        spec.keywords.1
+    ));
+    hay.contains(q_folded)
+}
+
+fn seg_count(id: RowId) -> Option<usize> {
+    match id {
+        RowId::Style => Some(STYLE_VALUES.len()),
+        RowId::Mode => Some(MODE_VALUES.len()),
+        RowId::ColorTarget => Some(COLOR_KEYS.len()),
+        _ => None,
+    }
+}
+
+fn style_idx(val: &str) -> usize {
+    if val == "clasico" { 1 } else { 0 }
+}
+
+fn mode_idx(val: &str) -> usize {
+    match val {
+        "claro" => 1,
+        "oscuro" => 2,
+        _ => 0,
+    }
+}
+
+fn dropdown_label(id: RowId, settings: &Settings) -> &str {
+    match id {
+        RowId::Theme => settings
+            .theme
+            .as_deref()
+            .map(config::theme_label)
+            .unwrap_or_else(|| lang::t("Personalizado", "Custom")),
+        RowId::Language => match lang::from_code(&settings.language) {
+            Some(l) => l.native(),
+            None => lang::t("Automático", "Automatic"),
+        },
+        _ => "",
+    }
 }
 
 /// Acepta "#RRGGBB" o "RRGGBB" con espacios alrededor y lo devuelve en mayúsculas con '#'.
@@ -629,8 +927,8 @@ fn slider_step(id: RowId, s: &Settings) -> i32 {
 
 fn slider_label(id: RowId, step: i32) -> String {
     match id {
-        RowId::Opacity => format!("{} %", step * 10),
-        RowId::NotifyFirst | RowId::NotifySecond => format!("{} %", 50 + step * 5),
+        RowId::Opacity => tr!("{} %", "{}%", step * 10),
+        RowId::NotifyFirst | RowId::NotifySecond => tr!("{} %", "{}%", 50 + step * 5),
         _ => String::new(),
     }
 }
@@ -647,14 +945,87 @@ fn slider_action(id: RowId, step: i32) -> Action {
     }
 }
 
-fn row_ctrl_size(id: RowId, k: f32) -> (f32, f32) {
+fn row_ctrl_size(
+    id: RowId,
+    k: f32,
+    mc: &Canvas<'_>,
+    fonts: &Fonts,
+    settings: &Settings,
+    row_w: f32,
+) -> (f32, f32) {
+    let h = px(36.0, k);
+    let fit_btn = |min_w: f32, glyph: &str, text: &str| {
+        let gw = mc.measure(glyph, &fonts.glyph).0 + px(6.0, k);
+        let tw = mc.measure(text, &fonts.body).0;
+        let natural = (gw + tw + px(28.0, k)).ceil();
+        let cap = (row_w * 0.45).max(min_w);
+        natural.max(min_w).min(cap)
+    };
     match id {
-        RowId::Style => (px(6.0, k) + px(96.0, k) * 2.0, px(36.0, k)),
-        RowId::Theme | RowId::Font | RowId::Hotkey(_) => (px(240.0, k), px(36.0, k)),
+        RowId::Style => {
+            let max_lbl = mc
+                .measure(lang::t("Moderno", "Modern"), &fonts.body)
+                .0
+                .max(mc.measure(lang::t("Clásico", "Classic"), &fonts.body).0);
+            let seg_w = px(96.0, k).max((max_lbl + px(24.0, k)).ceil());
+            let base = px(6.0, k) + px(96.0, k) * 2.0;
+            let w = (px(6.0, k) + seg_w * 2.0).min((row_w * 0.50).max(base));
+            (w, h)
+        }
+        RowId::Mode => {
+            let max_lbl = [
+                lang::t("Automático", "Automatic"),
+                lang::t("Claro", "Light"),
+                lang::t("Oscuro", "Dark"),
+            ]
+            .into_iter()
+            .map(|s| mc.measure(s, &fonts.body).0)
+            .fold(0.0f32, f32::max);
+            let seg_w = px(84.0, k).max((max_lbl + px(20.0, k)).ceil());
+            let base = px(6.0, k) + px(84.0, k) * 3.0;
+            let w = (px(6.0, k) + seg_w * 3.0).min((row_w * 0.56).max(base));
+            (w, h)
+        }
+        RowId::ColorTarget => {
+            let dot_part = px(16.0, k);
+            let max_lbl = [
+                lang::t("Texto", "Text"),
+                lang::t("Fondo", "Background"),
+                lang::t("Barras", "Bars"),
+            ]
+            .into_iter()
+            .map(|s| mc.measure(s, &fonts.body).0 + dot_part)
+            .fold(0.0f32, f32::max);
+            let seg_w = px(100.0, k).max((max_lbl + px(20.0, k)).ceil());
+            let base = px(6.0, k) + px(100.0, k) * 3.0;
+            let w = (px(6.0, k) + seg_w * 3.0).min((row_w * 0.56).max(base));
+            (w, h)
+        }
+        RowId::Theme | RowId::Language => {
+            let base = px(240.0, k);
+            let tw = mc.measure(dropdown_label(id, settings), &fonts.body).0;
+            let natural = (tw + px(52.0, k)).ceil();
+            (natural.max(base).min((row_w * 0.48).max(base)), h)
+        }
+        RowId::Font => (px(240.0, k), h),
+        RowId::Hotkey(i) => {
+            let base = px(240.0, k);
+            let lbl = settings.hotkeys[i]
+                .map(|hk| hk.label())
+                .unwrap_or_else(|| lang::t("Sin atajo", "No shortcut").to_string());
+            let tw = mc
+                .measure(&lbl, &fonts.body)
+                .0
+                .max(mc.measure(lang::t("Pulsa la combinación", "Press shortcut"), &fonts.body).0);
+            let natural = (tw + px(52.0, k)).ceil();
+            (natural.max(base).min((row_w * 0.48).max(base)), h)
+        }
         RowId::Opacity | RowId::NotifyFirst | RowId::NotifySecond => (px(240.0, k), px(26.0, k)),
-        RowId::ResetLook => (px(150.0, k), px(36.0, k)),
-        RowId::ColorTarget => (px(6.0, k) + px(100.0, k) * 3.0, px(36.0, k)),
-        RowId::Favorites => (px(170.0, k), px(36.0, k)),
+        RowId::ResetLook => (fit_btn(px(150.0, k), G_RESET, lang::t("Restablecer", "Reset")), h),
+        RowId::Favorites => (
+            fit_btn(px(170.0, k), G_SAVE, lang::t("Guardar color", "Save color")),
+            h,
+        ),
         RowId::Taskbar
         | RowId::KeepFloating
         | RowId::Pinned
@@ -668,7 +1039,7 @@ fn row_ctrl_size(id: RowId, k: f32) -> (f32, f32) {
         | RowId::Account
         | RowId::Plan
         | RowId::Gemini => (px(42.0, k), px(24.0, k)),
-        RowId::Revoke => (px(130.0, k), px(36.0, k)),
+        RowId::Revoke => (fit_btn(px(130.0, k), G_REVOKE, lang::t("Revocar", "Revoke")), h),
     }
 }
 
@@ -697,7 +1068,11 @@ fn compute_layout(
     // --- Barra lateral ---
     let item_w = side_w - px(32.0, k);
     let search_box = Rect::new(px(16.0, k), px(16.0, k), item_w, px(36.0, k));
-    let edit_h = (measure_canvas.measure("Ag", &fonts.body).1 + 2.0).min(search_box.h - px(8.0, k));
+    let edit_h = (measure_canvas
+        .measure(gfx::line_sample(lang::current()), &fonts.body)
+        .1
+        + 2.0)
+        .min(search_box.h - px(8.0, k));
     let search_edit = Rect::new(
         search_box.x + px(36.0, k),
         search_box.y + ((search_box.h - edit_h) / 2.0).round(),
@@ -719,9 +1094,10 @@ fn compute_layout(
                 sy += px(24.0, k) - (row_pitch - row_h);
             }
             last_group = Some(grp);
-            let gh = measure_canvas.measure(NAV_GROUPS[grp], &fonts.small).1;
+            let grp_label = lang::pick(NAV_GROUPS[grp]);
+            let gh = measure_canvas.measure(grp_label, &fonts.small).1;
             lo.nav_groups.push((
-                NAV_GROUPS[grp],
+                grp_label,
                 Rect::new(px(20.0, k), sy, item_w - px(8.0, k), gh),
             ));
             sy += gh + px(8.0, k);
@@ -748,7 +1124,7 @@ fn compute_layout(
         brand_h,
     );
     if new_version {
-        let nv_h = measure_canvas.measure(NEW_VERSION_LABEL, &fonts.small).1 + px(6.0, k);
+        let nv_h = measure_canvas.measure(lang::pick(NEW_VERSION_LABEL), &fonts.small).1 + px(6.0, k);
         let nv_rect = Rect::new(
             lo.brand_rect.x,
             lo.brand_rect.y - px(4.0, k) - nv_h,
@@ -803,12 +1179,14 @@ fn compute_layout(
     };
     let push_row = |protos: &mut Vec<Proto>, id: RowId| {
         let spec = row_spec(id);
-        let (cw, ch) = row_ctrl_size(id, k);
+        let (cw, ch) = row_ctrl_size(id, k, measure_canvas, fonts, settings, row_w);
         let text_w = (row_w - cw - px(40.0, k)).max(px(120.0, k));
         let top_pad = px(16.0, k);
-        let title_h = measure_canvas.measure(spec.title, &fonts.row_title).1;
+        let title_h = measure_canvas
+            .measure_wrapped(lang::pick(spec.title), &fonts.row_title, text_w)
+            .1;
         let desc_h = measure_canvas
-            .measure_wrapped(spec.desc, &fonts.desc, text_w)
+            .measure_wrapped(lang::pick(spec.desc), &fonts.desc, text_w)
             .1;
         let h = (top_pad * 2.0 + title_h + px(3.0, k) + desc_h).max(ch + top_pad * 2.0);
         protos.push(Proto::Row {
@@ -844,14 +1222,13 @@ fn compute_layout(
     let q_trimmed = query.trim();
     let q_folded = fold(q_trimmed);
     if !q_folded.is_empty() {
-        push_header(&mut protos, "Resultados".to_string());
+        push_header(&mut protos, lang::t("Resultados", "Results").to_string());
         let mut found = 0usize;
         for spec in &ALL_ROWS {
             if spec.id == RowId::KeepFloating && !settings.taskbar {
                 continue;
             }
-            let hay = fold(&format!("{} {} {}", spec.title, spec.desc, spec.keywords));
-            if hay.contains(&q_folded) {
+            if row_matches(spec, &q_folded) {
                 found += 1;
                 push_row(&mut protos, spec.id);
                 if spec.id == RowId::ColorTarget {
@@ -862,63 +1239,65 @@ fn compute_layout(
             }
         }
         if found == 0 {
-            let msg = format!("Sin resultados para «{}»", q_trimmed);
+            let msg = tr!(
+                "Sin resultados para «{}»",
+                "No results for \"{}\"",
+                q_trimmed
+            );
             let pt = px(8.0, k);
             let th = measure_canvas.measure_wrapped(&msg, &fonts.body, row_w).1;
             protos.push(Proto::Text(TextKind::Empty, msg, pt, pt + th + px(8.0, k)));
         }
     } else {
-        match page.min(NAV_ITEMS.len() - 1) {
+        let p = page.min(NAV_ITEMS.len() - 1);
+        push_header(&mut protos, lang::pick(NAV_ITEMS[p].0).to_string());
+        match p {
             0 => {
-                push_header(&mut protos, "Apariencia".to_string());
                 push_row(&mut protos, RowId::Style);
                 push_row(&mut protos, RowId::Theme);
                 push_row(&mut protos, RowId::Font);
                 push_row(&mut protos, RowId::Opacity);
+                push_row(&mut protos, RowId::Mode);
+                push_row(&mut protos, RowId::Language);
                 push_row(&mut protos, RowId::ResetLook);
             }
             1 => {
-                push_header(&mut protos, "Colores".to_string());
                 push_row(&mut protos, RowId::ColorTarget);
                 push_editor(&mut protos);
                 push_row(&mut protos, RowId::Favorites);
                 push_favs(&mut protos);
             }
             2 => {
-                push_header(&mut protos, "Ventana".to_string());
                 push_row(&mut protos, RowId::Taskbar);
                 if settings.taskbar {
                     push_row(&mut protos, RowId::KeepFloating);
                 }
                 push_row(&mut protos, RowId::Pinned);
                 push_row(&mut protos, RowId::Minimized);
-                push_group(&mut protos, "IA visibles");
+                push_group(&mut protos, lang::t("IA visibles", "Visible AIs"));
                 push_row(&mut protos, RowId::ShowClaude);
                 push_row(&mut protos, RowId::ShowGemini);
-                push_group(&mut protos, "Inicio");
+                push_group(&mut protos, lang::t("Inicio", "Startup"));
                 push_row(&mut protos, RowId::Startup);
             }
             3 => {
-                push_header(&mut protos, "Avisos".to_string());
                 push_row(&mut protos, RowId::Notify);
                 push_row(&mut protos, RowId::NotifyFirst);
                 push_row(&mut protos, RowId::NotifySecond);
-                push_group(&mut protos, "Versiones");
+                push_group(&mut protos, lang::t("Versiones", "Versions"));
                 push_row(&mut protos, RowId::CheckUpdates);
             }
             4 => {
-                push_header(&mut protos, "Atajos".to_string());
                 for i in 0..hotkeys::COUNT {
                     push_row(&mut protos, RowId::Hotkey(i));
                 }
             }
             _ => {
-                push_header(&mut protos, "Permisos".to_string());
                 push_row(&mut protos, RowId::Usage);
                 push_row(&mut protos, RowId::Account);
                 push_row(&mut protos, RowId::Plan);
                 push_row(&mut protos, RowId::Gemini);
-                push_group(&mut protos, "Zona de riesgo");
+                push_group(&mut protos, lang::t("Zona de riesgo", "Danger zone"));
                 push_row(&mut protos, RowId::Revoke);
             }
         }
@@ -975,68 +1354,60 @@ fn compute_layout(
                     lo.tab_order.push((FocusId::Row(id), Some(doc_rect)));
                 }
                 if intersects_y(ctrl_rect, content_clip) {
-                    match id {
-                        RowId::Style => {
-                            let seg_w = (ctrl_rect.w - px(6.0, k)) / 2.0;
-                            for i in 0..2 {
-                                let sr = Rect::new(
-                                    ctrl_rect.x + px(3.0, k) + i as f32 * seg_w,
-                                    ctrl_rect.y + px(3.0, k),
-                                    seg_w,
-                                    ctrl_rect.h - px(6.0, k),
-                                );
-                                lo.hits.push((sr, HitTarget::StyleSeg(i)));
-                            }
-                        }
-                        RowId::Theme => lo.hits.push((ctrl_rect, HitTarget::ThemeBtn)),
-                        RowId::Font => lo.hits.push((ctrl_rect, HitTarget::FontBtn)),
-                        RowId::Opacity | RowId::NotifyFirst | RowId::NotifySecond => {
-                            let slider = Rect::new(
-                                ctrl_rect.x,
-                                ctrl_rect.y,
-                                px(180.0, k),
-                                ctrl_rect.h,
+                    if let Some(n) = seg_count(id) {
+                        let seg_w = (ctrl_rect.w - px(6.0, k)) / n as f32;
+                        for i in 0..n {
+                            let sr = Rect::new(
+                                ctrl_rect.x + px(3.0, k) + i as f32 * seg_w,
+                                ctrl_rect.y + px(3.0, k),
+                                seg_w,
+                                ctrl_rect.h - px(6.0, k),
                             );
-                            lo.sliders.push((id, slider));
-                            lo.hits.push((slider, HitTarget::Slider(id)));
+                            lo.hits.push((sr, HitTarget::Seg(id, i)));
                         }
-                        RowId::ResetLook => lo.hits.push((ctrl_rect, HitTarget::ResetBtn)),
-                        RowId::ColorTarget => {
-                            let seg_w = (ctrl_rect.w - px(6.0, k)) / 3.0;
-                            for i in 0..3 {
-                                let sr = Rect::new(
-                                    ctrl_rect.x + px(3.0, k) + i as f32 * seg_w,
-                                    ctrl_rect.y + px(3.0, k),
-                                    seg_w,
-                                    ctrl_rect.h - px(6.0, k),
+                    } else {
+                        match id {
+                            RowId::Theme | RowId::Language => {
+                                lo.hits.push((ctrl_rect, HitTarget::DropBtn(id)));
+                            }
+                            RowId::Font => lo.hits.push((ctrl_rect, HitTarget::FontBtn)),
+                            RowId::Opacity | RowId::NotifyFirst | RowId::NotifySecond => {
+                                let slider = Rect::new(
+                                    ctrl_rect.x,
+                                    ctrl_rect.y,
+                                    px(180.0, k),
+                                    ctrl_rect.h,
                                 );
-                                lo.hits.push((sr, HitTarget::ColorSeg(i)));
+                                lo.sliders.push((id, slider));
+                                lo.hits.push((slider, HitTarget::Slider(id)));
                             }
-                        }
-                        RowId::Favorites => lo.hits.push((ctrl_rect, HitTarget::SaveFavBtn)),
-                        RowId::Taskbar
-                        | RowId::KeepFloating
-                        | RowId::Pinned
-                        | RowId::Minimized
-                        | RowId::ShowClaude
-                        | RowId::ShowGemini
-                        | RowId::Startup
-                        | RowId::Notify
-                        | RowId::CheckUpdates
-                        | RowId::Account
-                        | RowId::Plan
-                        | RowId::Gemini => lo.hits.push((ctrl_rect, HitTarget::Toggle(id))),
-                        RowId::Usage => {}
-                        RowId::Hotkey(i) => {
-                            if settings.hotkeys[i].is_some() {
-                                lo.hits.push((
-                                    hotkey_clear_rect(ctrl_rect, k),
-                                    HitTarget::HotkeyClear(i),
-                                ));
+                            RowId::ResetLook => lo.hits.push((ctrl_rect, HitTarget::ResetBtn)),
+                            RowId::Favorites => lo.hits.push((ctrl_rect, HitTarget::SaveFavBtn)),
+                            RowId::Taskbar
+                            | RowId::KeepFloating
+                            | RowId::Pinned
+                            | RowId::Minimized
+                            | RowId::ShowClaude
+                            | RowId::ShowGemini
+                            | RowId::Startup
+                            | RowId::Notify
+                            | RowId::CheckUpdates
+                            | RowId::Account
+                            | RowId::Plan
+                            | RowId::Gemini => lo.hits.push((ctrl_rect, HitTarget::Toggle(id))),
+                            RowId::Usage => {}
+                            RowId::Hotkey(i) => {
+                                if settings.hotkeys[i].is_some() {
+                                    lo.hits.push((
+                                        hotkey_clear_rect(ctrl_rect, k),
+                                        HitTarget::HotkeyClear(i),
+                                    ));
+                                }
+                                lo.hits.push((ctrl_rect, HitTarget::HotkeyBox(i)));
                             }
-                            lo.hits.push((ctrl_rect, HitTarget::HotkeyBox(i)));
+                            RowId::Revoke => lo.hits.push((ctrl_rect, HitTarget::RevokeBtn)),
+                            RowId::Style | RowId::Mode | RowId::ColorTarget => {}
                         }
-                        RowId::Revoke => lo.hits.push((ctrl_rect, HitTarget::RevokeBtn)),
                     }
                 }
                 lo.blocks.push(Block::Row {
@@ -1227,6 +1598,7 @@ fn build_wheel_bitmap(diameter: i32) -> Bitmap {
 struct PaintArgs<'a> {
     layout: &'a Layout,
     fonts: &'a Fonts,
+    palette: Palette,
     scale: f32,
     page: usize,
     query: &'a str,
@@ -1274,11 +1646,12 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
     let k = a.scale;
     let lo = a.layout;
     let f = a.fonts;
+    let p = a.palette;
 
-    c.clear(C_BG);
+    c.clear(p.bg);
 
     // --- Barra lateral ---
-    c.fill_rect(Rect::new(0.0, 0.0, lo.side_w, lo.client_h), C_SIDE);
+    c.fill_rect(Rect::new(0.0, 0.0, lo.side_w, lo.client_h), p.side);
 
     // Caja de búsqueda
     let search_focused = a.focus == Some(FocusId::Search);
@@ -1286,26 +1659,26 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
     c.fill_round(
         Rect::new(sb.x + 0.5, sb.y + 0.5, sb.w - 1.0, sb.h - 1.0),
         px(8.0, k),
-        C_CTRL,
-        Some(if search_focused { C_ACCENT } else { C_LINE }),
+        p.ctrl,
+        Some(if search_focused { p.accent } else { p.line }),
     );
     if search_focused {
-        draw_focus_ring(c, sb, px(8.0, k));
+        draw_focus_ring(c, sb, px(8.0, k), p.accent);
     }
     let gy = px(GLYPH_Y_OFF, k);
     c.text(
         G_SEARCH,
         &f.glyph,
-        C_MUTED,
+        p.muted,
         Rect::new(sb.x + px(10.0, k), sb.y + gy, px(20.0, k), sb.h),
         Align::Near,
         Align::Center,
     );
     if a.draw_edit_text {
         let (txt, col) = if a.query.is_empty() {
-            ("Buscar", C_MUTED)
+            (lang::t("Buscar", "Search"), p.muted)
         } else {
-            (a.query, C_TEXT)
+            (a.query, p.text)
         };
         let shown = fit_ellipsis(c, txt, &f.body, lo.search_edit.w);
         c.text(
@@ -1320,7 +1693,8 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
 
     // Grupos e ítems de navegación
     for &(label, rect) in &lo.nav_groups {
-        c.text(label, &f.small, C_MUTED, rect, Align::Near, Align::Near);
+        let shown = fit_ellipsis(c, label, &f.small, rect.w);
+        c.text(&shown, &f.small, p.muted, rect, Align::Near, Align::Near);
     }
     let searching = !a.query.trim().is_empty();
     let max_nav = lo.nav_rects.len().saturating_sub(1);
@@ -1339,7 +1713,7 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
             c.fill_round(
                 lo.nav_rects[i],
                 px(8.0, k),
-                C_NAV_HOVER.with_alpha(alpha),
+                p.nav_hover.with_alpha(alpha),
                 None,
             );
         }
@@ -1349,7 +1723,7 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
         let i0 = (clamped.floor() as usize).min(max_nav);
         let i1 = (clamped.ceil() as usize).min(max_nav);
         let pill = lerp_rect(lo.nav_rects[i0], lo.nav_rects[i1], clamped - i0 as f32);
-        c.fill_round(pill, px(8.0, k), C_HOVER, None);
+        c.fill_round(pill, px(8.0, k), p.hover, None);
     }
     for (i, &(label, glyph, _)) in NAV_ITEMS.iter().enumerate() {
         let r = lo.nav_rects[i];
@@ -1357,30 +1731,33 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
         c.text(
             glyph,
             &f.glyph,
-            Color::mix(C_MUTED, C_TEXT, active_t),
+            Color::mix(p.muted, p.text, active_t),
             Rect::new(r.x + px(12.0, k), r.y + gy, px(24.0, k), r.h),
             Align::Near,
             Align::Center,
         );
+        let nav_avail = (r.w - px(48.0, k)).max(px(16.0, k));
+        let nav_txt = fit_ellipsis(c, lang::pick(label), &f.body, nav_avail);
         c.text(
-            label,
+            &nav_txt,
             &f.body,
-            Color::mix(C_NAV_IDLE, C_TEXT, active_t),
-            Rect::new(r.x + px(44.0, k), r.y, r.w - px(48.0, k), r.h),
+            Color::mix(p.nav_idle, p.text, active_t),
+            Rect::new(r.x + px(44.0, k), r.y, nav_avail, r.h),
             Align::Near,
             Align::Center,
         );
         if a.show_focus_ring && a.focus == Some(FocusId::Nav(i)) {
-            draw_focus_ring(c, r, px(8.0, k));
+            draw_focus_ring(c, r, px(8.0, k), p.accent);
         }
     }
 
     // Pie de barra lateral
     if let Some(r) = lo.new_version_rect {
         let hover_t = anim_hover(an, a, HitTarget::NewVersion);
-        let col = Color::mix(C_ACCENT, C_TEXT, 0.45 * hover_t);
+        let col = Color::mix(p.accent, p.text, 0.45 * hover_t);
+        let nv_txt = fit_ellipsis(c, lang::pick(NEW_VERSION_LABEL), &f.small, r.w);
         c.text(
-            NEW_VERSION_LABEL,
+            &nv_txt,
             &f.small,
             col,
             r,
@@ -1392,13 +1769,14 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
                 c,
                 Rect::new(r.x - px(4.0, k), r.y, r.w + px(8.0, k), r.h),
                 px(6.0, k),
+                p.accent,
             );
         }
     }
     c.text(
         APP_VERSION_LABEL,
         &f.small,
-        C_MUTED,
+        p.muted,
         lo.brand_rect,
         Align::Near,
         Align::Near,
@@ -1408,10 +1786,11 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
     draw_button(
         c,
         lo.close_btn,
-        "Cerrar",
+        lang::t("Cerrar", "Close"),
         None,
         &f.body,
         &f.glyph,
+        p,
         k,
         false,
         false,
@@ -1444,10 +1823,10 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
                 if intersects_y(*rect, content_clip) {
                     let r = Rect::new(rect.x, rect.y + *pad_top, rect.w, rect.h - *pad_top);
                     match kind {
-                        TextKind::Header => c.text(text, &f.title, C_TEXT, r, Align::Near, Align::Near),
-                        TextKind::Group => c.text(text, &f.group, C_TEXT, r, Align::Near, Align::Near),
+                        TextKind::Header => c.text(text, &f.title, p.text, r, Align::Near, Align::Near),
+                        TextKind::Group => c.text(text, &f.group, p.text, r, Align::Near, Align::Near),
                         TextKind::Empty => {
-                            c.text_wrapped(text, &f.body, C_MUTED, r, Align::Near, Align::Near)
+                            c.text_wrapped(text, &f.body, p.muted, r, Align::Near, Align::Near)
                         }
                     }
                 }
@@ -1464,10 +1843,10 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
                     continue;
                 }
                 let spec = row_spec(*id);
-                c.text(
-                    spec.title,
+                c.text_wrapped(
+                    lang::pick(spec.title),
                     &f.row_title,
-                    C_TEXT,
+                    p.text,
                     Rect::new(rect.x, rect.y + *top_pad, *text_w, *title_h + 2.0),
                     Align::Near,
                     Align::Near,
@@ -1475,15 +1854,27 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
                 let desc_y = rect.y + *top_pad + *title_h + px(3.0, k);
                 let (desc_text, desc_col) = match *id {
                     RowId::Hotkey(i) if a.capture == Some(i) => match a.capture_msg {
-                        Some(msg) => (msg, C_ERROR),
-                        None => ("Esc cancela. Supr quita el atajo.", C_MUTED),
+                        Some(msg) => (msg, p.error),
+                        None => (
+                            lang::t(
+                                "Esc cancela. Supr quita el atajo.",
+                                "Esc cancels. Delete clears the shortcut.",
+                            ),
+                            p.muted,
+                        ),
                     },
                     RowId::Hotkey(i)
                         if a.settings.hotkeys[i].is_some() && hotkeys::failed(i) =>
                     {
-                        ("No funciona: la usa otro programa.", C_ERROR)
+                        (
+                            lang::t(
+                                "No funciona: la usa otro programa.",
+                                "Not working: already used by another app.",
+                            ),
+                            p.error,
+                        )
                     }
-                    _ => (spec.desc, C_MUTED),
+                    _ => (lang::pick(spec.desc), p.muted),
                 };
                 c.text_wrapped(
                     desc_text,
@@ -1499,35 +1890,70 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
                         rect.bottom() - 1.0,
                         rect.right(),
                         rect.bottom() - 1.0,
-                        C_LINE,
+                        p.line,
                         1.0,
                     );
                 }
 
                 let focused = a.show_focus_ring && a.focus == Some(FocusId::Row(*id));
                 match *id {
-                    RowId::Style => {
-                        let sel = if a.settings.style == "clasico" { 1 } else { 0 };
-                        let pos = an.value(AnimKey::Style, sel as f32, MOVE_MS);
-                        let hovers = [
-                            anim_hover(an, a, HitTarget::StyleSeg(0)),
-                            anim_hover(an, a, HitTarget::StyleSeg(1)),
-                        ];
+                    RowId::Style | RowId::Mode | RowId::ColorTarget => {
+                        let (sel, labels_buf, dots_buf);
+                        let (labels, dots): (&[&str], Option<&[Color]>) = match *id {
+                            RowId::Style => {
+                                sel = style_idx(&a.settings.style);
+                                labels_buf = [
+                                    lang::t("Moderno", "Modern"),
+                                    lang::t("Clásico", "Classic"),
+                                    "",
+                                ];
+                                (&labels_buf[..2], None)
+                            }
+                            RowId::Mode => {
+                                sel = mode_idx(&a.settings.mode);
+                                labels_buf = [
+                                    lang::t("Automático", "Automatic"),
+                                    lang::t("Claro", "Light"),
+                                    lang::t("Oscuro", "Dark"),
+                                ];
+                                (&labels_buf[..3], None)
+                            }
+                            _ => {
+                                sel = a.edit_key_idx.min(2);
+                                labels_buf = [
+                                    lang::t("Texto", "Text"),
+                                    lang::t("Fondo", "Background"),
+                                    lang::t("Barras", "Bars"),
+                                ];
+                                dots_buf = [
+                                    color_or(a.settings, "fg"),
+                                    color_or(a.settings, "bg"),
+                                    color_or(a.settings, "bar"),
+                                ];
+                                (&labels_buf[..3], Some(&dots_buf[..]))
+                            }
+                        };
+                        let pos = an.value(AnimKey::Seg(*id), sel as f32, MOVE_MS);
+                        let mut hovers = [0.0f32; 3];
+                        for (i, slot) in hovers.iter_mut().take(labels.len()).enumerate() {
+                            *slot = anim_hover(an, a, HitTarget::Seg(*id, i));
+                        }
                         draw_segmented(
                             c,
                             *ctrl_rect,
-                            &["Moderno", "Clásico"],
-                            None,
+                            labels,
+                            dots,
                             pos,
-                            &hovers,
+                            &hovers[..labels.len()],
                             &f.body,
+                            p,
                             k,
                             focused,
                         );
                     }
-                    RowId::Theme => {
-                        let label = a.settings.theme.as_deref().unwrap_or("Personalizado");
-                        let hover_t = anim_hover(an, a, HitTarget::ThemeBtn);
+                    RowId::Theme | RowId::Language => {
+                        let label = dropdown_label(*id, a.settings);
+                        let hover_t = anim_hover(an, a, HitTarget::DropBtn(*id));
                         let press_t = 0.0; // abre el menú al presionar
                         draw_button(
                             c,
@@ -1536,6 +1962,7 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
                             Some(G_CHEVRON),
                             &f.body,
                             &f.glyph,
+                            p,
                             k,
                             true,
                             false,
@@ -1555,6 +1982,7 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
                             Some(G_FONT),
                             &f.font_btn,
                             &f.glyph,
+                            p,
                             k,
                             true,
                             false,
@@ -1568,12 +1996,12 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
                         let anim_step = an.value(AnimKey::Slider(*id), step as f32, FAST_MS);
                         let slider_r =
                             Rect::new(ctrl_rect.x, ctrl_rect.y, px(180.0, k), ctrl_rect.h);
-                        draw_slider(c, slider_r, anim_step, slider_max(*id), k, focused);
+                        draw_slider(c, slider_r, anim_step, slider_max(*id), p, k, focused);
                         let pct = slider_label(*id, step);
                         c.text(
                             &pct,
                             &f.body,
-                            C_TEXT,
+                            p.text,
                             Rect::new(
                                 ctrl_rect.x + px(184.0, k),
                                 ctrl_rect.y,
@@ -1590,39 +2018,16 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
                         draw_button(
                             c,
                             *ctrl_rect,
-                            "Restablecer",
+                            lang::t("Restablecer", "Reset"),
                             Some(G_RESET),
                             &f.body,
                             &f.glyph,
+                            p,
                             k,
                             false,
                             false,
                             hover_t,
                             press_t,
-                            focused,
-                        );
-                    }
-                    RowId::ColorTarget => {
-                        let dots = [
-                            color_or(a.settings, "fg"),
-                            color_or(a.settings, "bg"),
-                            color_or(a.settings, "bar"),
-                        ];
-                        let pos = an.value(AnimKey::ColorTarget, a.edit_key_idx.min(2) as f32, MOVE_MS);
-                        let hovers = [
-                            anim_hover(an, a, HitTarget::ColorSeg(0)),
-                            anim_hover(an, a, HitTarget::ColorSeg(1)),
-                            anim_hover(an, a, HitTarget::ColorSeg(2)),
-                        ];
-                        draw_segmented(
-                            c,
-                            *ctrl_rect,
-                            &["Texto", "Fondo", "Barras"],
-                            Some(&dots),
-                            pos,
-                            &hovers,
-                            &f.body,
-                            k,
                             focused,
                         );
                     }
@@ -1632,10 +2037,11 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
                         draw_button(
                             c,
                             *ctrl_rect,
-                            "Guardar color",
+                            lang::t("Guardar color", "Save color"),
                             Some(G_SAVE),
                             &f.body,
                             &f.glyph,
+                            p,
                             k,
                             false,
                             false,
@@ -1644,7 +2050,7 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
                             focused,
                         );
                     }
-                    RowId::Usage => draw_toggle(c, *ctrl_rect, 1.0, false, 0.0, k, false),
+                    RowId::Usage => draw_toggle(c, *ctrl_rect, 1.0, false, 0.0, p, k, false),
                     RowId::Taskbar
                     | RowId::KeepFloating
                     | RowId::Pinned
@@ -1674,7 +2080,7 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
                         };
                         let t = an.value(AnimKey::Toggle(*id), if on { 1.0 } else { 0.0 }, MOVE_MS);
                         let hover_t = anim_hover(an, a, HitTarget::Toggle(*id));
-                        draw_toggle(c, *ctrl_rect, t, true, hover_t, k, focused);
+                        draw_toggle(c, *ctrl_rect, t, true, hover_t, p, k, focused);
                     }
                     RowId::Hotkey(i) => {
                         let capturing = a.capture == Some(i);
@@ -1692,6 +2098,7 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
                             capturing,
                             &f.body,
                             &f.glyph,
+                            p,
                             k,
                             box_hover,
                             clear_hover,
@@ -1704,10 +2111,11 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
                         draw_button(
                             c,
                             *ctrl_rect,
-                            "Revocar",
+                            lang::t("Revocar", "Revoke"),
                             Some(G_REVOKE),
                             &f.body,
                             &f.glyph,
+                            p,
                             k,
                             false,
                             true,
@@ -1792,14 +2200,14 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
                         ),
                         px(8.0, k),
                         cur_col,
-                        Some(C_LINE),
+                        Some(p.line),
                     );
                 } else {
-                    draw_widget_preview(c, *preview, content_clip, a.settings, f, k);
+                    draw_widget_preview(c, *preview, content_clip, a.settings, f, p, k);
                 }
 
                 // Hex + caja + RGB
-                c.text("Hex", &f.body, C_MUTED, *hex_label, Align::Near, Align::Center);
+                c.text("Hex", &f.body, p.muted, *hex_label, Align::Near, Align::Center);
                 let hex_focused = a.focus == Some(FocusId::Hex);
                 c.fill_round(
                     Rect::new(
@@ -1809,17 +2217,17 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
                         hex_box.h - 1.0,
                     ),
                     px(8.0, k),
-                    C_CTRL,
-                    Some(if hex_focused { C_ACCENT } else { C_LINE }),
+                    p.ctrl,
+                    Some(if hex_focused { p.accent } else { p.line }),
                 );
                 if hex_focused {
-                    draw_focus_ring(c, *hex_box, px(8.0, k));
+                    draw_focus_ring(c, *hex_box, px(8.0, k), p.accent);
                 }
                 if a.draw_edit_text || hex_edit_visible(lo).is_none() {
                     c.text(
                         cur_hex,
                         &f.mono,
-                        C_TEXT,
+                        p.text,
                         Rect::new(
                             hex_box.x + px(12.0, k),
                             hex_box.y,
@@ -1830,9 +2238,9 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
                         Align::Center,
                     );
                 }
-                c.text("RGB", &f.body, C_MUTED, *rgb_label, Align::Near, Align::Center);
+                c.text("RGB", &f.body, p.muted, *rgb_label, Align::Near, Align::Center);
                 let rgb_txt = format!("{}, {}, {}", cur_col.r(), cur_col.g(), cur_col.b());
-                c.text(&rgb_txt, &f.mono, C_TEXT, *rgb_val, Align::Near, Align::Center);
+                c.text(&rgb_txt, &f.mono, p.text, *rgb_val, Align::Near, Align::Center);
             }
             Block::SwatchStrip { rect, cells } => {
                 if !intersects_y(*rect, content_clip) {
@@ -1840,9 +2248,12 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
                 }
                 if cells.is_empty() {
                     c.text(
-                        "Todavía no hay favoritos: elige un color y guárdalo.",
+                        lang::t(
+                            "Todavía no hay favoritos: elige un color y guárdalo.",
+                            "No favorites yet: pick a color and save it.",
+                        ),
                         &f.desc,
-                        C_MUTED,
+                        p.muted,
                         Rect::new(rect.x, rect.y + px(10.0, k), rect.w, rect.h - px(10.0, k)),
                         Align::Near,
                         Align::Near,
@@ -1851,7 +2262,7 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
                     for (i, (cr, hexv)) in cells.iter().enumerate() {
                         let col = Color::from_hex(hexv).unwrap_or(Color::BLACK);
                         let hover_t = anim_hover(an, a, HitTarget::FavCell(i));
-                        let border = Color::mix(C_LINE, C_TEXT, hover_t);
+                        let border = Color::mix(p.line, p.text, hover_t);
                         c.fill_round(*cr, px(7.0, k), col, Some(border));
                     }
                 }
@@ -1875,7 +2286,7 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
         c.fill_round(
             thumb,
             thumb.w / 2.0,
-            Color::mix(C_OFF, C_MUTED, hot_t),
+            Color::mix(p.off, p.muted, hot_t),
             None,
         );
     }
@@ -1896,13 +2307,15 @@ fn draw_widget_preview(
     content_clip: Rect,
     settings: &Settings,
     fonts: &Fonts,
+    p: Palette,
     k: f32,
 ) {
-    let lbl_h = c.measure("Vista previa", &fonts.small).1;
+    let preview_title = lang::t("Vista previa", "Preview");
+    let lbl_h = c.measure(preview_title, &fonts.small).1;
     c.text(
-        "Vista previa",
+        preview_title,
         &fonts.small,
-        C_MUTED,
+        p.muted,
         Rect::new(area.x, area.y, area.w, lbl_h),
         Align::Near,
         Align::Near,
@@ -1915,7 +2328,7 @@ fn draw_widget_preview(
         Rect::new(card.x + 0.5, card.y + 0.5, card.w - 1.0, card.h - 1.0),
         px(8.0, k),
         look.bg,
-        Some(C_LINE),
+        Some(p.line),
     );
 
     let inner_clip = intersect_rect(
@@ -1931,9 +2344,10 @@ fn draw_widget_preview(
         return;
     }
 
-    const SAMPLES: [(Logo, &str, [(&str, u32); 2]); 2] = [
-        (Logo::Claude, "Claude", [("5 h", 59), ("Semana", 31)]),
-        (Logo::Gemini, "Gemini", [("5 h", 7), ("Semana", 12)]),
+    let wk = lang::t("Semana", "Week");
+    let samples: [(Logo, &str, [(&str, u32); 2]); 2] = [
+        (Logo::Claude, "Claude", [("5 h", 59), (wk, 31)]),
+        (Logo::Gemini, "Gemini", [("5 h", 7), (wk, 12)]),
     ];
 
     let pad = px(12.0, k);
@@ -1950,8 +2364,9 @@ fn draw_widget_preview(
     let prov_gap = px(10.0, k);
     let slot_h = ((inner_h - prov_gap) / 6.0).max(px(14.0, k));
 
-    let label_w = c.measure("5 h", font).0.max(c.measure("Semana", font).0);
     let pct_w = c.measure("100%", font).0;
+    let max_lbl_w = (inner_w - pct_w - 2.0 * col_gap - px(24.0, k)).max(px(20.0, k));
+    let label_w = c.measure("5 h", font).0.max(c.measure(wk, font).0).min(max_lbl_w);
     let bar_x = inner_x + label_w + col_gap;
     let bar_w = (inner_w - label_w - pct_w - 2.0 * col_gap).max(px(16.0, k));
     let pct_x = inner_x + inner_w - pct_w;
@@ -1961,7 +2376,7 @@ fn draw_widget_preview(
 
     c.clip(inner_clip);
     let mut y = inner_y;
-    for (pi, (logo, name, rows)) in SAMPLES.iter().enumerate() {
+    for (pi, (logo, name, rows)) in samples.iter().enumerate() {
         if pi > 0 {
             y += prov_gap;
         }
@@ -1983,8 +2398,9 @@ fn draw_widget_preview(
         y += slot_h;
 
         for (label, pct) in rows {
+            let shown = fit_ellipsis(c, label, font, label_w);
             c.text(
-                label,
+                &shown,
                 font,
                 look.fg,
                 Rect::new(inner_x, y, label_w + 2.0, slot_h),
@@ -2012,46 +2428,52 @@ fn draw_widget_preview(
     c.clip(content_clip);
 }
 
-fn draw_focus_ring(c: &mut Canvas<'_>, r: Rect, radius: f32) {
+fn draw_focus_ring(c: &mut Canvas<'_>, r: Rect, radius: f32, accent: Color) {
     c.fill_round_ex(
         Rect::new(r.x + 1.0, r.y + 1.0, r.w - 2.0, r.h - 2.0),
         radius,
         Color::TRANSPARENT,
-        Some(C_ACCENT),
+        Some(accent),
         2.0,
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_toggle(
     c: &mut Canvas<'_>,
     r: Rect,
     t: f32,
     enabled: bool,
     hover_t: f32,
+    p: Palette,
     k: f32,
     focused: bool,
 ) {
     let pill = Rect::new(r.x + 1.0, r.y + 1.0, r.w - 3.0, r.h - 3.0);
-    // Deshabilitado y activo (permiso necesario): teal atenuado.
-    let fill = if enabled {
-        let base = Color::mix(C_OFF, C_ACCENT, t);
-        Color::mix(base, Color::WHITE, 0.10 * hover_t)
-    } else if t >= 0.5 {
-        C_ACCENT.with_alpha(120)
+    let hover_toward = if p.dark { Color::WHITE } else { Color::BLACK };
+    let base = Color::mix(p.off, p.accent, t);
+    // Perilla blanca salvo acentos muy claros; se decide sin el hover para que no salte de color.
+    let on_knob = if util::contrast_ratio(Color::WHITE, base) >= 2.0 {
+        Color::WHITE
     } else {
-        C_LINE
+        Color::rgb(0x1F, 0x1E, 0x1D)
+    };
+    // Deshabilitado y activo (permiso necesario): acento atenuado.
+    let (fill, knob) = if enabled {
+        (Color::mix(base, hover_toward, 0.10 * hover_t), on_knob)
+    } else if t >= 0.5 {
+        (p.accent.with_alpha(120), on_knob)
+    } else {
+        (p.line, p.muted)
     };
     c.fill_round(pill, pill.h / 2.0, fill, None);
     let d = pill.h - px(6.0, k);
     let x_off = pill.x + px(3.0, k);
     let x_on = pill.right() - d - px(3.0, k);
     let kx = x_off + (x_on - x_off) * t.clamp(0.0, 1.0);
-    c.fill_ellipse(
-        Rect::new(kx, pill.y + px(3.0, k), d, d),
-        if enabled { Color::WHITE } else { C_MUTED },
-    );
+    c.fill_ellipse(Rect::new(kx, pill.y + px(3.0, k), d, d), knob);
     if focused {
-        draw_focus_ring(c, pill, pill.h / 2.0);
+        draw_focus_ring(c, pill, pill.h / 2.0, p.accent);
     }
 }
 
@@ -2064,6 +2486,7 @@ fn draw_segmented(
     pos: f32,
     hovers: &[f32],
     font: &Font,
+    p: Palette,
     k: f32,
     focused: bool,
 ) {
@@ -2073,8 +2496,8 @@ fn draw_segmented(
     c.fill_round(
         Rect::new(r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0),
         px(8.0, k),
-        C_CTRL,
-        Some(C_LINE),
+        p.ctrl,
+        Some(p.line),
     );
     let seg_w = (r.w - px(6.0, k)) / items.len() as f32;
     let pill = Rect::new(
@@ -2083,7 +2506,7 @@ fn draw_segmented(
         seg_w,
         r.h - px(6.0, k),
     );
-    c.fill_round(pill, px(6.0, k), C_ACTIVE, None);
+    c.fill_round(pill, px(6.0, k), p.active, None);
     for (i, &label) in items.iter().enumerate() {
         let sr = Rect::new(
             r.x + px(3.0, k) + i as f32 * seg_w,
@@ -2093,35 +2516,47 @@ fn draw_segmented(
         );
         let active_t = (1.0 - (pos - i as f32).abs()).max(0.0);
         let hover_t = hovers.get(i).copied().unwrap_or(0.0);
-        let tc = Color::mix(C_MUTED, C_TEXT, active_t.max(hover_t));
+        let tc = Color::mix(p.muted, p.text, active_t.max(hover_t));
         if let Some(dot_cols) = dots {
             let dot = px(10.0, k);
             let gap = px(6.0, k);
-            let tw = c.measure(label, font).0;
+            let max_tw = (sr.w - dot - gap - px(8.0, k)).max(px(12.0, k));
+            let shown = fit_ellipsis(c, label, font, max_tw);
+            let tw = c.measure(&shown, font).0;
             let start = sr.x + ((sr.w - dot - gap - tw) / 2.0).max(px(4.0, k));
             let dr = Rect::new(start, sr.y + (sr.h - dot) / 2.0, dot, dot);
             if let Some(&dot_col) = dot_cols.get(i) {
                 c.fill_ellipse(dr, dot_col);
-                c.stroke_ellipse(dr, C_MUTED, 1.0);
+                c.stroke_ellipse(dr, p.muted, 1.0);
             }
             c.text(
-                label,
+                &shown,
                 font,
                 tc,
-                Rect::new(start + dot + gap, sr.y, tw + px(4.0, k), sr.h),
+                Rect::new(start + dot + gap, sr.y, max_tw + px(2.0, k), sr.h),
                 Align::Near,
                 Align::Center,
             );
         } else {
-            c.text(label, font, tc, sr, Align::Center, Align::Center);
+            let max_tw = (sr.w - px(8.0, k)).max(px(12.0, k));
+            let shown = fit_ellipsis(c, label, font, max_tw);
+            c.text(&shown, font, tc, sr, Align::Center, Align::Center);
         }
     }
     if focused {
-        draw_focus_ring(c, r, px(8.0, k));
+        draw_focus_ring(c, r, px(8.0, k), p.accent);
     }
 }
 
-fn draw_slider(c: &mut Canvas<'_>, r: Rect, val: f32, max: i32, k: f32, focused: bool) {
+fn draw_slider(
+    c: &mut Canvas<'_>,
+    r: Rect,
+    val: f32,
+    max: i32,
+    p: Palette,
+    k: f32,
+    focused: bool,
+) {
     let pad = px(9.0, k);
     let cy = r.y + r.h / 2.0;
     let w = (r.w - 2.0 * pad).max(1.0);
@@ -2131,22 +2566,26 @@ fn draw_slider(c: &mut Canvas<'_>, r: Rect, val: f32, max: i32, k: f32, focused:
     c.fill_round(
         Rect::new(r.x + pad, cy - th / 2.0, w, th),
         th / 2.0,
-        C_OFF,
+        p.off,
         None,
     );
     if x > r.x + pad + 1.0 {
         c.fill_round(
             Rect::new(r.x + pad, cy - th / 2.0, x - (r.x + pad), th),
             th / 2.0,
-            C_ACCENT,
+            p.accent,
             None,
         );
     }
     let kd = px(16.0, k);
-    c.fill_ellipse(Rect::new(x - kd / 2.0, cy - kd / 2.0, kd, kd), Color::WHITE);
+    let kr = Rect::new(x - kd / 2.0, cy - kd / 2.0, kd, kd);
+    c.fill_ellipse(kr, Color::WHITE);
+    if !p.dark {
+        c.stroke_ellipse(kr, p.accent, (2.0 * k).max(1.5));
+    }
     if focused {
         let fd = px(20.0, k);
-        c.stroke_ellipse(Rect::new(x - fd / 2.0, cy - fd / 2.0, fd, fd), C_ACCENT, 2.0);
+        c.stroke_ellipse(Rect::new(x - fd / 2.0, cy - fd / 2.0, fd, fd), p.accent, 2.0);
     }
 }
 
@@ -2158,6 +2597,7 @@ fn draw_button(
     glyph: Option<&str>,
     font: &Font,
     glyph_font: &Font,
+    p: Palette,
     k: f32,
     dropdown: bool,
     danger: bool,
@@ -2166,18 +2606,18 @@ fn draw_button(
     focused: bool,
 ) {
     let border = if danger {
-        C_DANGER.with_alpha(110)
+        p.danger.with_alpha(110)
     } else {
-        C_LINE
+        p.line
     };
-    let fill = Color::mix(Color::mix(C_CTRL, C_HOVER, hover_t), C_ACTIVE, press_t);
+    let fill = Color::mix(Color::mix(p.ctrl, p.hover, hover_t), p.active, press_t);
     c.fill_round(
         Rect::new(r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0),
         px(8.0, k),
         fill,
         Some(border),
     );
-    let tc = if danger { C_DANGER } else { C_TEXT };
+    let tc = if danger { p.danger } else { p.text };
     let gy = px(GLYPH_Y_OFF, k);
     if dropdown {
         let avail = (r.w - px(46.0, k)).max(px(16.0, k));
@@ -2193,7 +2633,7 @@ fn draw_button(
         c.text(
             glyph.unwrap_or(G_CHEVRON),
             glyph_font,
-            C_MUTED,
+            p.muted,
             Rect::new(r.right() - px(36.0, k), r.y + gy, px(24.0, k), r.h),
             Align::Center,
             Align::Center,
@@ -2202,8 +2642,10 @@ fn draw_button(
         let gw = glyph
             .map(|g| c.measure(g, glyph_font).0 + px(6.0, k))
             .unwrap_or(0.0);
-        let tw = c.measure(text, font).0;
-        let x = r.x + ((r.w - gw - tw) / 2.0).max(px(6.0, k));
+        let max_tw = (r.w - gw - px(16.0, k)).max(px(12.0, k));
+        let shown = fit_ellipsis(c, text, font, max_tw);
+        let tw = c.measure(&shown, font).0;
+        let x = r.x + ((r.w - gw - tw) / 2.0).max(px(8.0, k));
         if let Some(g) = glyph {
             c.text(
                 g,
@@ -2215,16 +2657,16 @@ fn draw_button(
             );
         }
         c.text(
-            text,
+            &shown,
             font,
             tc,
-            Rect::new(x + gw, r.y, tw + px(4.0, k), r.h),
+            Rect::new(x + gw, r.y, max_tw + px(2.0, k), r.h),
             Align::Near,
             Align::Center,
         );
     }
     if focused {
-        draw_focus_ring(c, r, px(8.0, k));
+        draw_focus_ring(c, r, px(8.0, k), p.accent);
     }
 }
 
@@ -2236,16 +2678,17 @@ fn draw_hotkey_box(
     capturing: bool,
     font: &Font,
     glyph_font: &Font,
+    p: Palette,
     k: f32,
     hover_t: f32,
     clear_hover_t: f32,
     focused: bool,
 ) {
-    let border = if capturing { C_ACCENT } else { C_LINE };
+    let border = if capturing { p.accent } else { p.line };
     let fill = if capturing {
-        C_CTRL
+        p.ctrl
     } else {
-        Color::mix(C_CTRL, C_HOVER, hover_t)
+        Color::mix(p.ctrl, p.hover, hover_t)
     };
     c.fill_round(
         Rect::new(r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0),
@@ -2261,11 +2704,14 @@ fn draw_hotkey_box(
     };
     let avail = (r.w - right_pad).max(px(16.0, k));
     let (label, tc) = if capturing {
-        ("Pulsa la combinación".to_string(), C_TEXT)
+        (
+            lang::t("Pulsa la combinación", "Press shortcut").to_string(),
+            p.text,
+        )
     } else if let Some(h) = hk {
-        (h.to_string(), C_TEXT)
+        (h.label(), p.text)
     } else {
-        ("Sin atajo".to_string(), C_MUTED)
+        (lang::t("Sin atajo", "No shortcut").to_string(), p.muted)
     };
     let shown = fit_ellipsis(c, &label, font, avail);
     c.text(
@@ -2282,14 +2728,14 @@ fn draw_hotkey_box(
         c.text(
             G_CLEAR,
             glyph_font,
-            Color::mix(C_MUTED, C_TEXT, clear_hover_t),
+            Color::mix(p.muted, p.text, clear_hover_t),
             Rect::new(cr.x, cr.y + gy, cr.w, cr.h),
             Align::Center,
             Align::Center,
         );
     }
     if capturing || focused {
-        draw_focus_ring(c, r, px(8.0, k));
+        draw_focus_ring(c, r, px(8.0, k), p.accent);
     }
 }
 
@@ -2391,6 +2837,7 @@ struct SettingsWin {
     wheel_cache: Bitmap,
     backbuf: Bitmap,
     layout: Layout,
+    palette: Palette,
     brush_ctrl: GdiBrush,
     font_search_gdi: GdiFont,
     font_hex_gdi: GdiFont,
@@ -2398,11 +2845,13 @@ struct SettingsWin {
     anim_timer: bool,
     capture: Option<usize>,
     capture_msg: Option<String>,
+    lang: Lang,
 }
 
 impl SettingsWin {
     fn new(hwnd: HWND, search_hwnd: HWND, hex_hwnd: HWND, scale: f32) -> Self {
         let settings = app::settings();
+        let palette = Palette::from_settings(&settings);
         let edit_key_idx = 1; // "bg" (Fondo), igual que en Ajustes.cs
         let cur_hex = settings
             .colors
@@ -2453,13 +2902,15 @@ impl SettingsWin {
             wheel_cache,
             backbuf,
             layout,
-            brush_ctrl: GdiBrush::new(C_CTRL),
-            font_search_gdi: GdiFont::new("Segoe UI", 9.5, scale),
+            palette,
+            brush_ctrl: GdiBrush::new(palette.ctrl),
+            font_search_gdi: GdiFont::new(gfx::ui_font_family(lang::current()), 9.5, scale),
             font_hex_gdi: GdiFont::new("Consolas", 10.0, scale),
             anims: Anims::new(),
             anim_timer: false,
             capture: None,
             capture_msg: None,
+            lang: lang::current(),
         }
     }
 
@@ -2543,6 +2994,7 @@ impl SettingsWin {
         let args = PaintArgs {
             layout: &self.layout,
             fonts: &self.fonts,
+            palette: self.palette,
             scale: self.scale,
             page: self.page,
             query: &self.query,
@@ -2611,7 +3063,7 @@ pub fn open(owner: HWND) {
     let (x, y) = center_on_monitor(owner, win_w, win_h);
 
     let class_w = wide_str(OsStr::new(CLASS_NAME));
-    let title_w = wide_str(OsStr::new(WIN_TITLE));
+    let title_w = wide_str(OsStr::new(lang::pick(WIN_TITLE)));
     let hwnd = unsafe {
         CreateWindowExW(
             ex_style,
@@ -2632,7 +3084,7 @@ pub fn open(owner: HWND) {
         return;
     }
 
-    apply_dark_titlebar(hwnd);
+    apply_titlebar_theme(hwnd, app::settings().is_dark(), false);
     apply_window_icon(hwnd, owner, hinst);
 
     // Crea los dos controles EDIT reales: búsqueda y código hex.
@@ -2673,7 +3125,7 @@ pub fn open(owner: HWND) {
     subclass_edit(search_hwnd);
     subclass_edit(hex_hwnd);
 
-    let cue_w = wide_str(OsStr::new("Buscar"));
+    let cue_w = wide_str(OsStr::new(lang::t("Buscar", "Search")));
     unsafe {
         SendMessageW(search_hwnd, EM_SETCUEBANNER, 1, cue_w.as_ptr() as LPARAM);
         SendMessageW(hex_hwnd, EM_LIMITTEXT, 7, 0);
@@ -2742,6 +3194,28 @@ pub fn sync() {
             w.hsv = gfx::to_hsv(color_or(&settings, key));
             w.last_hex = Some(cur.clone());
         }
+        let next_pal = Palette::from_settings(&settings);
+        let pal_changed = w.palette != next_pal;
+        let mode_changed = w.palette.dark != next_pal.dark;
+        let ctrl_changed = w.palette.ctrl != next_pal.ctrl
+            || w.palette.text != next_pal.text
+            || w.palette.muted != next_pal.muted;
+        if pal_changed {
+            w.palette = next_pal;
+            if ctrl_changed {
+                w.brush_ctrl = GdiBrush::new(next_pal.ctrl);
+            }
+        }
+        let lang_now = lang::current();
+        let lang_changed = w.lang != lang_now;
+        let new_search_font = if lang_changed {
+            w.lang = lang_now;
+            w.fonts = Fonts::new(w.scale, &settings.font);
+            w.font_search_gdi = GdiFont::new(gfx::ui_font_family(lang_now), 9.5, w.scale);
+            Some(w.font_search_gdi.0)
+        } else {
+            None
+        };
         w.relayout(&settings);
         let new_hex_text = if !hex_focused && w.last_hex_text != cur {
             w.last_hex_text = cur.clone();
@@ -2749,16 +3223,55 @@ pub fn sync() {
         } else {
             None
         };
-        Some((w.hwnd, new_hex_text))
+        Some((
+            w.hwnd,
+            w.search_hwnd,
+            w.hex_hwnd,
+            lang_changed,
+            new_search_font,
+            new_hex_text,
+            pal_changed,
+            mode_changed,
+            next_pal.dark,
+        ))
     });
 
-    if let Some((hwnd, hex_upd)) = update {
-        if let Some((hex_hwnd, txt)) = hex_upd {
-            set_edit_text_silent(hex_hwnd, &txt);
+    if let Some((
+        hwnd,
+        search_hwnd,
+        hex_hwnd,
+        lang_changed,
+        new_search_font,
+        hex_upd,
+        pal_changed,
+        mode_changed,
+        dark_now,
+    )) = update
+    {
+        if mode_changed {
+            apply_titlebar_theme(hwnd, dark_now, true);
+        }
+        if lang_changed {
+            let title_w = wide_str(OsStr::new(lang::pick(WIN_TITLE)));
+            let cue_w = wide_str(OsStr::new(lang::t("Buscar", "Search")));
+            unsafe {
+                SetWindowTextW(hwnd, title_w.as_ptr());
+                if let Some(sf) = new_search_font {
+                    SendMessageW(search_hwnd, WM_SETFONT, sf as WPARAM, 1);
+                }
+                SendMessageW(search_hwnd, EM_SETCUEBANNER, 1, cue_w.as_ptr() as LPARAM);
+            }
+        }
+        if let Some((hh, txt)) = hex_upd {
+            set_edit_text_silent(hh, &txt);
         }
         position_child_edits();
         unsafe {
             InvalidateRect(hwnd, ptr::null(), 0);
+            if pal_changed || lang_changed {
+                InvalidateRect(search_hwnd, ptr::null(), 1);
+                InvalidateRect(hex_hwnd, ptr::null(), 1);
+            }
         }
     }
 }
@@ -2800,6 +3313,7 @@ fn render_page_with(page: usize, scale: f32, settings: &Settings) -> Bitmap {
         let args = PaintArgs {
             layout: &layout,
             fonts: &fonts,
+            palette: Palette::from_settings(settings),
             scale: k,
             page: p,
             query: "",
@@ -2898,7 +3412,10 @@ fn run_action(hwnd: HWND, action: Action) {
         Action::ChangeStyle(st) => {
             app::change(|s| s.style = st.to_string());
         }
-        Action::OpenThemeMenu(btn_rect) => open_theme_menu(hwnd, btn_rect),
+        Action::ChangeMode(m) => {
+            app::change(|s| s.set_mode(m));
+        }
+        Action::OpenDropdown(id, btn_rect) => open_dropdown(hwnd, id, btn_rect),
         Action::PickFont => pick_font(hwnd),
         Action::ChangeOpacity(op) => {
             app::change(|s| s.opacity = op);
@@ -3025,7 +3542,7 @@ fn run_action(hwnd: HWND, action: Action) {
         Action::TogglePlan(v) => {
             if v {
                 let paths = Paths::resolve();
-                let msg = format!("{}\n\n¿Permitir?", Consent::notice_plan(&paths));
+                let msg = tr!("{}\n\n¿Permitir?", "{}\n\nAllow?", Consent::notice_plan(&paths));
                 if !confirm_box(hwnd, &msg, MB_ICONQUESTION) {
                     invalidate(hwnd);
                     return;
@@ -3039,7 +3556,7 @@ fn run_action(hwnd: HWND, action: Action) {
         Action::ToggleGemini(v) => {
             if v {
                 let paths = Paths::resolve();
-                let msg = format!("{}\n\n¿Permitir?", Consent::notice_gemini(&paths));
+                let msg = tr!("{}\n\n¿Permitir?", "{}\n\nAllow?", Consent::notice_gemini(&paths));
                 if !confirm_box(hwnd, &msg, MB_ICONQUESTION) {
                     invalidate(hwnd);
                     return;
@@ -3051,7 +3568,10 @@ fn run_action(hwnd: HWND, action: Action) {
             invalidate(hwnd);
         }
         Action::Revoke => {
-            let msg = "¿Revocar todos los permisos? El widget se cerrará y al abrirlo de nuevo te volverá a preguntar.";
+            let msg = lang::t(
+                "¿Revocar todos los permisos? El widget se cerrará y al abrirlo de nuevo te volverá a preguntar.",
+                "Revoke all permissions? The widget will quit and ask again next time you open it.",
+            );
             if confirm_box(hwnd, msg, MB_ICONWARNING) {
                 app::revoke();
                 unsafe {
@@ -3089,21 +3609,10 @@ fn run_action(hwnd: HWND, action: Action) {
     }
 }
 
-fn open_theme_menu(hwnd: HWND, btn_rect: Rect) {
-    let cur_theme = app::settings().theme;
+/// Desplegable genérico con menú temático (usado por Tema e Idioma).
+fn show_dropdown_items(hwnd: HWND, btn_rect: Rect, items: &[MenuItem]) -> Option<usize> {
     let scale = UI.with(|c| c.borrow().as_ref().map(|w| w.scale).unwrap_or(1.0));
-    let items: Vec<MenuItem> = THEMES
-        .iter()
-        .enumerate()
-        .map(|(i, &(name, _))| MenuItem::Action {
-            id: (i + 1) as u32,
-            label: name.to_string(),
-            icon: None,
-            checked: cur_theme.as_deref() == Some(name),
-            disabled: false,
-        })
-        .collect();
-    let palette = MenuPalette::new(C_CTRL, C_TEXT, C_ACCENT, C_MUTED);
+    let palette = dropdown_palette(&app::settings());
     let mut tl = POINT {
         x: btn_rect.x.round() as i32,
         y: btn_rect.y.round() as i32,
@@ -3127,16 +3636,62 @@ fn open_theme_menu(hwnd: HWND, btn_rect: Rect) {
             bottom: br.y,
         }),
     };
-    if let Some(cmd) = menu::show_popup(
+    let cmd = menu::show_popup(
         hwnd,
-        &items,
+        items,
         &palette,
         anchor,
         Some(btn_rect.w.round() as i32),
-    ) {
-        if let Some(&(name, _)) = THEMES.get((cmd - 1) as usize) {
-            app::change(|s| s.set_theme(name));
+    )?;
+    Some((cmd - 1) as usize)
+}
+
+fn open_dropdown(hwnd: HWND, id: RowId, btn_rect: Rect) {
+    match id {
+        RowId::Theme => {
+            let items = theme_dropdown_items(&app::settings());
+            if let Some(idx) = show_dropdown_items(hwnd, btn_rect, &items) {
+                if let Some(&(id, _)) = THEMES.get(idx) {
+                    app::change(|s| s.set_theme(id));
+                }
+            }
         }
+        RowId::Language => {
+            let cur = app::settings().language;
+            let is_auto = cur == "auto" || lang::from_code(&cur).is_none();
+            let mut items: Vec<MenuItem> = Vec::with_capacity(1 + lang::LANGUAGES.len());
+            items.push(MenuItem::Action {
+                id: 1,
+                label: lang::t("Automático", "Automatic").to_string(),
+                icon: None,
+                checked: is_auto,
+                disabled: false,
+                swatch: None,
+            });
+            for (i, info) in lang::LANGUAGES.iter().enumerate() {
+                items.push(MenuItem::Action {
+                    id: (i + 2) as u32,
+                    label: info.native.to_string(),
+                    icon: None,
+                    checked: cur == info.code,
+                    disabled: false,
+                    swatch: None,
+                });
+            }
+            if let Some(idx) = show_dropdown_items(hwnd, btn_rect, &items) {
+                let code = if idx == 0 {
+                    "auto"
+                } else {
+                    lang::LANGUAGES[idx - 1].code
+                };
+                if cur != code {
+                    lang::apply(code);
+                    app::change(|s| s.language = code.to_string());
+                    crate::request_reload();
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -3260,8 +3815,12 @@ fn evaluate_capture(
     };
     for (other, &existing) in current.iter().enumerate() {
         if other != idx && existing == Some(hk) {
-            let title = row_spec(RowId::Hotkey(other)).title;
-            return CaptureOutcome::Error(format!("Ya la usas en «{}».", title));
+            let title = lang::pick(row_spec(RowId::Hotkey(other)).title);
+            return CaptureOutcome::Error(tr!(
+                "Ya la usas en «{}».",
+                "Already used for \"{}\".",
+                title
+            ));
         }
     }
     CaptureOutcome::Accept(hk)
@@ -3355,7 +3914,13 @@ fn handle_capture_key(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> O
     }
     if win {
         with_win(|w| {
-            w.capture_msg = Some("Las combinaciones con Win son de Windows.".to_string());
+            w.capture_msg = Some(
+                lang::t(
+                    "Las combinaciones con Win son de Windows.",
+                    "Shortcuts with Win are reserved by Windows.",
+                )
+                .to_string(),
+            );
         });
         invalidate(hwnd);
         return Some(0);
@@ -3373,7 +3938,13 @@ fn handle_capture_key(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> O
                 end_capture(hwnd);
             } else {
                 with_win(|w| {
-                    w.capture_msg = Some("Ya la usa otro programa. Prueba con otra.".to_string());
+                    w.capture_msg = Some(
+                        lang::t(
+                            "Ya la usa otro programa. Prueba con otra.",
+                            "Already used by another app. Try another.",
+                        )
+                        .to_string(),
+                    );
                 });
                 invalidate(hwnd);
             }
@@ -3479,26 +4050,26 @@ fn handle_keydown(hwnd: HWND, vk: u16) {
                     return (false, Action::None);
                 };
                 match w.focus {
-                    Some(FocusId::Row(RowId::Style)) => {
-                        let cur = if settings.style == "clasico" { 1 } else { 0 };
-                        let next = (cur + delta).clamp(0, 1);
-                        let act = if next == cur {
-                            Action::None
-                        } else if next == 1 {
-                            Action::ChangeStyle("clasico")
-                        } else {
-                            Action::ChangeStyle("moderno")
+                    Some(FocusId::Row(id @ (RowId::Style | RowId::Mode | RowId::ColorTarget))) => {
+                        let max = seg_count(id).unwrap_or(1) as i32 - 1;
+                        let cur = match id {
+                            RowId::Style => style_idx(&settings.style) as i32,
+                            RowId::Mode => mode_idx(&settings.mode) as i32,
+                            _ => w.edit_key_idx as i32,
                         };
-                        (false, act)
-                    }
-                    Some(FocusId::Row(RowId::ColorTarget)) => {
-                        let next = (w.edit_key_idx as i32 + delta).clamp(0, 2) as usize;
-                        if next != w.edit_key_idx {
-                            w.edit_key_idx = next;
-                            w.last_hex = None;
-                            (true, Action::None)
-                        } else {
+                        let next = (cur + delta).clamp(0, max) as usize;
+                        if next == cur as usize {
                             (false, Action::None)
+                        } else {
+                            match id {
+                                RowId::Style => (false, Action::ChangeStyle(STYLE_VALUES[next])),
+                                RowId::Mode => (false, Action::ChangeMode(MODE_VALUES[next])),
+                                _ => {
+                                    w.edit_key_idx = next;
+                                    w.last_hex = None;
+                                    (true, Action::None)
+                                }
+                            }
                         }
                     }
                     Some(FocusId::Row(
@@ -3560,8 +4131,8 @@ fn handle_keydown(hwnd: HWND, vk: u16) {
 
 fn activate_row_key(w: &SettingsWin, id: RowId, settings: &Settings, consent: &Consent) -> Action {
     match id {
-        RowId::Theme => find_row_ctrl_rect(&w.layout, RowId::Theme)
-            .map(Action::OpenThemeMenu)
+        RowId::Theme | RowId::Language => find_row_ctrl_rect(&w.layout, id)
+            .map(|r| Action::OpenDropdown(id, r))
             .unwrap_or(Action::None),
         RowId::Font => Action::PickFont,
         RowId::ResetLook => Action::ResetLook,
@@ -3694,20 +4265,42 @@ fn handle_lbutton_down(hwnd: HWND, x: f32, y: f32, prev_cap: Option<usize>) {
                 w.drag = Some(DragTarget::Press(HitTarget::Close));
                 (true, None, false, false, false, true, Action::None)
             }
-            Some(HitTarget::StyleSeg(i)) => {
-                w.focus = Some(FocusId::Row(RowId::Style));
-                let target = if i == 1 { "clasico" } else { "moderno" };
-                let act = if settings.style != target {
-                    Action::ChangeStyle(target)
-                } else {
-                    Action::None
-                };
-                (false, None, true, false, false, false, act)
+            Some(HitTarget::Seg(id, i)) => {
+                w.focus = Some(FocusId::Row(id));
+                match id {
+                    RowId::Style => {
+                        let target = STYLE_VALUES[i.min(STYLE_VALUES.len() - 1)];
+                        let act = if settings.style != target {
+                            Action::ChangeStyle(target)
+                        } else {
+                            Action::None
+                        };
+                        (false, None, true, false, false, false, act)
+                    }
+                    RowId::Mode => {
+                        let target = MODE_VALUES[i.min(MODE_VALUES.len() - 1)];
+                        let act = if settings.mode != target {
+                            Action::ChangeMode(target)
+                        } else {
+                            Action::None
+                        };
+                        (false, None, true, false, false, false, act)
+                    }
+                    RowId::ColorTarget => {
+                        let changed = w.edit_key_idx != i;
+                        if changed {
+                            w.edit_key_idx = i;
+                            w.last_hex = None;
+                        }
+                        (false, None, true, changed, false, false, Action::None)
+                    }
+                    _ => (false, None, true, false, false, false, Action::None),
+                }
             }
-            Some(HitTarget::ThemeBtn) => {
-                w.focus = Some(FocusId::Row(RowId::Theme));
-                let act = find_row_ctrl_rect(&w.layout, RowId::Theme)
-                    .map(Action::OpenThemeMenu)
+            Some(HitTarget::DropBtn(id)) => {
+                w.focus = Some(FocusId::Row(id));
+                let act = find_row_ctrl_rect(&w.layout, id)
+                    .map(|r| Action::OpenDropdown(id, r))
                     .unwrap_or(Action::None);
                 (false, None, true, false, false, false, act)
             }
@@ -3726,15 +4319,6 @@ fn handle_lbutton_down(hwnd: HWND, x: f32, y: f32, prev_cap: Option<usize>) {
                 w.hover = Some(HitTarget::ResetBtn);
                 w.drag = Some(DragTarget::Press(HitTarget::ResetBtn));
                 (true, None, true, false, false, true, Action::None)
-            }
-            Some(HitTarget::ColorSeg(i)) => {
-                w.focus = Some(FocusId::Row(RowId::ColorTarget));
-                let changed = w.edit_key_idx != i;
-                if changed {
-                    w.edit_key_idx = i;
-                    w.last_hex = None;
-                }
-                (false, None, true, changed, false, false, Action::None)
             }
             Some(HitTarget::Wheel) => {
                 w.drag = Some(DragTarget::Wheel);
@@ -3942,7 +4526,7 @@ fn handle_dpi_changed(hwnd: HWND, new_dpi: u32, suggested: *const RECT) {
         let w = borrow.as_mut()?;
         w.scale = new_scale;
         w.fonts = Fonts::new(new_scale, &settings.font);
-        w.font_search_gdi = GdiFont::new("Segoe UI", 9.5, new_scale);
+        w.font_search_gdi = GdiFont::new(gfx::ui_font_family(w.lang), 9.5, new_scale);
         w.font_hex_gdi = GdiFont::new("Consolas", 10.0, new_scale);
         Some((
             w.search_hwnd,
@@ -4046,15 +4630,18 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_CTLCOLOREDIT => {
             let hdc = wparam as HDC;
-            SetTextColor(hdc, C_TEXT.to_colorref() as COLORREF);
-            SetBkColor(hdc, C_CTRL.to_colorref() as COLORREF);
-            let brush = UI.with(|cell| {
+            let info = UI.with(|cell| {
                 cell.borrow()
                     .as_ref()
-                    .map(|w| w.brush_ctrl.0)
-                    .unwrap_or(ptr::null_mut())
+                    .map(|w| (w.palette.text, w.palette.ctrl, w.brush_ctrl.0))
             });
-            brush as LRESULT
+            if let Some((text, ctrl, brush)) = info {
+                SetTextColor(hdc, text.to_colorref() as COLORREF);
+                SetBkColor(hdc, ctrl.to_colorref() as COLORREF);
+                brush as LRESULT
+            } else {
+                0
+            }
         }
         WM_COMMAND => {
             let id = (wparam & 0xFFFF) as usize;
@@ -4295,8 +4882,24 @@ unsafe extern "system" fn edit_sub_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let parent = UI.with(|c| c.borrow().as_ref().map(|w| w.hwnd));
-    let is_hex_edit = UI.with(|c| c.borrow().as_ref().is_some_and(|w| w.hex_hwnd == hwnd));
+    let (parent, is_hex_edit, is_search_edit) = UI.with(|c| {
+        c.borrow()
+            .as_ref()
+            .map_or((None, false, false), |w| {
+                (Some(w.hwnd), w.hex_hwnd == hwnd, w.search_hwnd == hwnd)
+            })
+    });
+
+    if msg == WM_PAINT && is_search_edit {
+        let res = match ORIG_EDIT_PROC.with(|c| c.get()) {
+            Some(orig) => CallWindowProcW(Some(orig), hwnd, msg, wparam, lparam),
+            None => DefWindowProcW(hwnd, msg, wparam, lparam),
+        };
+        if GetWindowTextLengthW(hwnd) == 0 {
+            paint_search_cue(hwnd, wparam as HDC);
+        }
+        return res;
+    }
 
     if msg == WM_KEYDOWN {
         let vk = (wparam & 0xFFFF) as u16;
@@ -4326,6 +4929,77 @@ unsafe extern "system" fn edit_sub_proc(
     match ORIG_EDIT_PROC.with(|c| c.get()) {
         Some(orig) => CallWindowProcW(Some(orig), hwnd, msg, wparam, lparam),
         None => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// Pinta el texto guía del buscador con el color `muted` de la paleta (el cue banner sigue para accesibilidad).
+unsafe fn paint_search_cue(hwnd: HWND, target_dc: HDC) {
+    let info = UI.with(|c| {
+        c.borrow().as_ref().map(|w| {
+            (
+                w.palette.ctrl,
+                w.palette.muted,
+                w.brush_ctrl.0,
+                w.font_search_gdi.0,
+            )
+        })
+    });
+    let Some((ctrl, muted, brush, font)) = info else {
+        return;
+    };
+    let mut client: RECT = zeroed();
+    if GetClientRect(hwnd, &mut client) == 0 {
+        return;
+    }
+    let mut rc: RECT = zeroed();
+    SendMessageW(hwnd, EM_GETRECT, 0, &mut rc as *mut RECT as LPARAM);
+    if rc.right <= rc.left || rc.bottom <= rc.top {
+        rc = client;
+    }
+
+    let focused = target_dc.is_null() && GetFocus() == hwnd;
+    if focused {
+        HideCaret(hwnd);
+    }
+    let (hdc, owned) = if !target_dc.is_null() {
+        (target_dc, false)
+    } else {
+        let dc = GetDC(hwnd);
+        if dc.is_null() {
+            if focused {
+                ShowCaret(hwnd);
+            }
+            return;
+        }
+        (dc, true)
+    };
+    if !brush.is_null() {
+        FillRect(hdc, &client, brush);
+    }
+    let old_font = if !font.is_null() {
+        SelectObject(hdc, font as HGDIOBJ)
+    } else {
+        ptr::null_mut()
+    };
+    SetBkColor(hdc, ctrl.to_colorref() as COLORREF);
+    SetBkMode(hdc, TRANSPARENT as i32);
+    SetTextColor(hdc, muted.to_colorref() as COLORREF);
+    let cue_w = wide_str(OsStr::new(lang::t("Buscar", "Search")));
+    DrawTextW(
+        hdc,
+        cue_w.as_ptr(),
+        -1,
+        &mut rc,
+        DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+    );
+    if !old_font.is_null() {
+        SelectObject(hdc, old_font);
+    }
+    if owned {
+        ReleaseDC(hwnd, hdc);
+    }
+    if focused {
+        ShowCaret(hwnd);
     }
 }
 
@@ -4376,11 +5050,25 @@ fn subclass_edit(edit: HWND) {
     }
 }
 
-fn apply_dark_titlebar(hwnd: HWND) {
-    let dark: i32 = 1;
+fn apply_titlebar_theme(hwnd: HWND, dark: bool, refresh_caption: bool) {
+    let val: i32 = if dark { 1 } else { 0 };
     unsafe {
-        if DwmSetWindowAttribute(hwnd, 20, &dark as *const i32 as *const _, 4) != 0 {
-            DwmSetWindowAttribute(hwnd, 19, &dark as *const i32 as *const _, 4);
+        if DwmSetWindowAttribute(hwnd, 20, &val as *const i32 as *const _, 4) != 0 {
+            DwmSetWindowAttribute(hwnd, 19, &val as *const i32 as *const _, 4);
+        }
+        if refresh_caption {
+            let active = GetForegroundWindow() == hwnd;
+            SendMessageW(hwnd, WM_NCACTIVATE, usize::from(!active), 0);
+            SendMessageW(hwnd, WM_NCACTIVATE, usize::from(active), 0);
+            SetWindowPos(
+                hwnd,
+                ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
         }
     }
 }
@@ -4498,13 +5186,62 @@ mod tests {
         let q = fold("limites");
         let hits: Vec<RowId> = ALL_ROWS
             .iter()
-            .filter(|r| fold(&format!("{} {} {}", r.title, r.desc, r.keywords)).contains(&q))
+            .filter(|r| row_matches(r, &q))
             .map(|r| r.id)
             .collect();
         assert!(hits.contains(&RowId::Style));
         assert!(hits.contains(&RowId::Taskbar));
         assert!(hits.contains(&RowId::Plan));
         assert!(hits.contains(&RowId::Gemini));
+    }
+
+    #[test]
+    fn search_matches_both_spanish_and_english_words() {
+        for (es_word, en_word, expected) in [
+            ("idioma", "language", RowId::Language),
+            ("espanol", "english", RowId::Language),
+            ("transparencia", "transparency", RowId::Opacity),
+            ("bandeja", "taskbar", RowId::Taskbar),
+            ("umbral", "threshold", RowId::NotifyFirst),
+            ("atajo", "shortcut", RowId::Hotkey(0)),
+            ("revocar", "revoke", RowId::Revoke),
+        ] {
+            let es_hits: Vec<RowId> = ALL_ROWS
+                .iter()
+                .filter(|r| row_matches(r, &fold(es_word)))
+                .map(|r| r.id)
+                .collect();
+            let en_hits: Vec<RowId> = ALL_ROWS
+                .iter()
+                .filter(|r| row_matches(r, &fold(en_word)))
+                .map(|r| r.id)
+                .collect();
+            assert!(es_hits.contains(&expected), "debe encontrar {:?} con {:?}", expected, es_word);
+            assert!(en_hits.contains(&expected), "debe encontrar {:?} con {:?}", expected, en_word);
+        }
+        // Los nombres nativos de todos los idiomas encuentran la fila Idioma.
+        for info in &lang::LANGUAGES {
+            let hits: Vec<RowId> = ALL_ROWS
+                .iter()
+                .filter(|r| row_matches(r, &fold(info.native)))
+                .map(|r| r.id)
+                .collect();
+            assert!(
+                hits.contains(&RowId::Language),
+                "debe encontrar Language con {:?}",
+                info.native
+            );
+        }
+    }
+
+    #[test]
+    fn all_rows_have_non_empty_es_and_en_title_and_desc() {
+        for spec in &ALL_ROWS {
+            assert!(!spec.title.0.trim().is_empty(), "{:?}: falta título es", spec.id);
+            assert!(!spec.title.1.trim().is_empty(), "{:?}: falta título en", spec.id);
+            assert!(!spec.desc.0.trim().is_empty(), "{:?}: falta desc es", spec.id);
+            assert!(!spec.desc.1.trim().is_empty(), "{:?}: falta desc en", spec.id);
+        }
     }
 
     #[test]
@@ -4604,7 +5341,8 @@ mod tests {
     fn capture_evaluation_handles_valid_errors_and_duplicates() {
         let f9 = Hotkey::parse("Ctrl+Alt+F9").unwrap();
         let ctrl_shift_q = Hotkey::parse("Ctrl+Mayús+Q").unwrap();
-        let current = [Some(f9), None, Some(ctrl_shift_q), None];
+        let alt_p = Hotkey::parse("Alt+P").unwrap();
+        let current = [Some(f9), None, Some(ctrl_shift_q), None, Some(alt_p)];
 
         // Acepta una combinación válida nueva o la misma de la fila que se edita.
         assert_eq!(
@@ -4615,6 +5353,10 @@ mod tests {
             evaluate_capture(0, MOD_CONTROL | MOD_ALT, f9.vk, &current),
             CaptureOutcome::Accept(f9)
         );
+        assert_eq!(
+            evaluate_capture(4, MOD_ALT, b'P' as u16, &current),
+            CaptureOutcome::Accept(alt_p)
+        );
 
         // Duplicado en otra acción muestra el título correspondiente.
         assert_eq!(
@@ -4624,6 +5366,10 @@ mod tests {
         assert_eq!(
             evaluate_capture(3, ctrl_shift_q.mods, ctrl_shift_q.vk, &current),
             CaptureOutcome::Error("Ya la usas en «Abrir Ajustes».".to_string())
+        );
+        assert_eq!(
+            evaluate_capture(1, alt_p.mods, alt_p.vk, &current),
+            CaptureOutcome::Error("Ya la usas en «Fijar encima de otras ventanas».".to_string())
         );
 
         // Errores de validación propagan su mensaje.
@@ -4702,19 +5448,149 @@ mod tests {
     }
 
     #[test]
+    fn light_settings_palette_meets_wcag_aa_contrast() {
+        let p = Palette::for_mode(false, Color::rgb(0x00, 0x68, 0x6F));
+        for (name, fg, bg) in [
+            ("text/bg", p.text, p.bg),
+            ("text/side", p.text, p.side),
+            ("text/ctrl", p.text, p.ctrl),
+            ("text/hover", p.text, p.hover),
+            ("text/active", p.text, p.active),
+            ("muted/bg", p.muted, p.bg),
+            ("muted/side", p.muted, p.side),
+            ("muted/ctrl", p.muted, p.ctrl),
+            ("danger/ctrl", p.danger, p.ctrl),
+            ("danger/bg", p.danger, p.bg),
+            ("error/bg", p.error, p.bg),
+            ("nav_idle/side", p.nav_idle, p.side),
+            ("nav_idle/nav_hover", p.nav_idle, p.nav_hover),
+        ] {
+            let r = util::contrast_ratio(fg, bg);
+            assert!(r >= 4.5, "paleta clara {name}: contraste {r:.2} < 4.5");
+        }
+    }
+
+    #[test]
+    fn mode_row_position_search_and_theme_swatches() {
+        let _token = gfx::Token::start().expect("GDI+ debe iniciar");
+        let mut settings = Settings::default();
+        settings.set_mode("claro");
+        let fonts = Fonts::new(1.0, &settings.font);
+        let mut scratch = Bitmap::new(920, 640);
+        let canvas = scratch.canvas();
+
+        let lo = compute_layout(
+            &canvas, &fonts, 1.0, 920.0, 640.0, 0, "", &settings, 0.0, false,
+        );
+        let rows: Vec<RowId> = lo
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Row { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let expected_rows = vec![
+            RowId::Style,
+            RowId::Theme,
+            RowId::Font,
+            RowId::Opacity,
+            RowId::Mode,
+            RowId::Language,
+            RowId::ResetLook,
+        ];
+        assert_eq!(rows, expected_rows);
+        let tab_rows: Vec<RowId> = lo
+            .tab_order
+            .iter()
+            .filter_map(|(f, _)| match f {
+                FocusId::Row(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tab_rows, expected_rows);
+        // Si no cabe en 640 px, la barra de desplazamiento se activa sola.
+        if lo.content_h > 640.0 {
+            assert!(lo.max_scroll > 0.0 && lo.scroll_thumb.is_some());
+        }
+
+        for word in ["modo", "claro", "oscuro", "noche", "mode", "light", "dark", "night"] {
+            let hits: Vec<RowId> = ALL_ROWS
+                .iter()
+                .filter(|r| row_matches(r, &fold(word)))
+                .map(|r| r.id)
+                .collect();
+            assert!(hits.contains(&RowId::Mode), "debe encontrar Mode con {word:?}");
+        }
+
+        // Selector de temas: 7 ítems con la muestra propia de cada tema y espacio reservado.
+        let items = theme_dropdown_items(&settings);
+        assert_eq!(items.len(), THEMES.len());
+        for (it, &(_, cols)) in items.iter().zip(THEMES.iter()) {
+            let expected = MenuSwatch {
+                bg: Color::from_hex(cols[0]).unwrap(),
+                bar: Color::from_hex(cols[2]).unwrap(),
+                accent: Color::from_hex(cols[3]).unwrap(),
+            };
+            assert!(matches!(it, MenuItem::Action { swatch: Some(sw), .. } if *sw == expected));
+        }
+        settings.set_mode("oscuro");
+        assert_eq!(theme_dropdown_items(&settings), items);
+        let plain: Vec<MenuItem> = items
+            .iter()
+            .map(|it| match it {
+                MenuItem::Action { id, label, icon, checked, disabled, .. } => MenuItem::Action {
+                    id: *id,
+                    label: label.clone(),
+                    icon: *icon,
+                    checked: *checked,
+                    disabled: *disabled,
+                    swatch: None,
+                },
+                MenuItem::Separator => MenuItem::Separator,
+            })
+            .collect();
+        let pal = dropdown_palette(&settings);
+        let bmp_sw = menu::render_offscreen(&items, &pal, 1.0, None);
+        let bmp_pl = menu::render_offscreen(&plain, &pal, 1.0, None);
+        assert!(
+            bmp_sw.width() >= bmp_pl.width() + 36,
+            "debe reservar ancho para la muestra: con={} sin={}",
+            bmp_sw.width(),
+            bmp_pl.width()
+        );
+    }
+
+    #[test]
     #[ignore]
     fn capture_pages_to_png() {
         let _token = gfx::Token::start().expect("GDI+ debe iniciar");
-        let out_dir = PathBuf::from("target/settings-captures");
+        let active = std::env::var("AQB_LANG")
+            .ok()
+            .and_then(|v| lang::from_code(&v.to_ascii_lowercase()))
+            .unwrap_or(Lang::Es);
+        let mode = match std::env::var("AQB_MODE")
+            .ok()
+            .map(|v| v.to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("claro") => "claro",
+            _ => "oscuro",
+        };
+        let tag = active.code();
+        lang::set(active);
+        let out_dir = PathBuf::from("target/settings-captures").join(format!("{}-{}", tag, mode));
+        let mut s = Settings::default();
+        s.set_mode(mode);
         let names = ["apariencia", "colores", "ventana", "avisos", "atajos", "permisos"];
         for (i, name) in names.iter().enumerate() {
-            let bmp = render_page(i, 1.0);
+            let bmp = render_page_with(i, 1.0, &s);
             assert_eq!(bmp.width(), 920);
             assert_eq!(bmp.height(), 640);
             bmp.save_png(&out_dir.join(format!("{}_{}.png", i, name)))
                 .expect("guardar PNG");
         }
-        let mut s_tira = Settings::default();
+        let mut s_tira = s.clone();
         s_tira.taskbar = true;
         s_tira.keep_floating = true;
         let bmp_tira = render_page_with(2, 1.0, &s_tira);
@@ -4760,6 +5636,7 @@ mod tests {
             let init_args = PaintArgs {
                 layout: &layout0,
                 fonts: &fonts,
+                palette: Palette::from_settings(&settings),
                 scale: k,
                 page: 1,
                 query: "",
@@ -4789,6 +5666,7 @@ mod tests {
                 let args = PaintArgs {
                     layout: &layout0,
                     fonts: &fonts,
+                    palette: Palette::from_settings(&settings),
                     scale: k,
                     page: 0,
                     query: "",
@@ -4798,7 +5676,7 @@ mod tests {
                     edit_key_idx: 1,
                     hsv,
                     wheel_bmp: &wheel_bmp,
-                    hover: Some(HitTarget::ThemeBtn),
+                    hover: Some(HitTarget::DropBtn(RowId::Theme)),
                     pressed: None,
                     focus: None,
                     show_focus_ring: false,
@@ -4831,6 +5709,7 @@ mod tests {
             let init_args = PaintArgs {
                 layout: &layout2,
                 fonts: &fonts,
+                palette: Palette::from_settings(&settings2),
                 scale: k,
                 page: 2,
                 query: "",
@@ -4860,6 +5739,7 @@ mod tests {
                 let args = PaintArgs {
                     layout: &layout2,
                     fonts: &fonts,
+                    palette: Palette::from_settings(&settings2),
                     scale: k,
                     page: 2,
                     query: "",

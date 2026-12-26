@@ -4,16 +4,24 @@ use std::fs;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
+use std::ptr;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use windows_sys::Win32::Foundation::SYSTEMTIME;
 use windows_sys::Win32::Storage::FileSystem::{
     MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
 };
+use windows_sys::Win32::System::Registry::{
+    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_DWORD,
+};
 use windows_sys::Win32::System::Time::{
     GetDynamicTimeZoneInformation, SystemTimeToTzSpecificLocalTimeEx,
     DYNAMIC_TIME_ZONE_INFORMATION,
 };
+
+use crate::gfx::Color;
+use crate::lang::{self, tx, Lang, Txt};
 
 /// Una respuesta del modelo: hora (ms UTC), sesión, clave de deduplicación y [input, output, cacheW, cacheR].
 #[derive(Clone, Debug)]
@@ -303,10 +311,22 @@ impl LocalDateTime {
         format!("{:04}-{:02}-{:02}", y, m, d)
     }
 
+    pub fn ddd_hhmm_for(&self, lang: Lang) -> String {
+        const DAYS: [Txt; 7] = [
+            tx("dom", "Sun"),
+            tx("lun", "Mon"),
+            tx("mar", "Tue"),
+            tx("mié", "Wed"),
+            tx("jue", "Thu"),
+            tx("vie", "Fri"),
+            tx("sáb", "Sat"),
+        ];
+        let txt = DAYS.get(self.day_of_week as usize).copied().unwrap_or(DAYS[0]);
+        format!("{} {:02}:{:02}", lang::pick_for(lang, txt), self.hour, self.minute)
+    }
+
     pub fn ddd_hhmm(&self) -> String {
-        const DAYS: [&str; 7] = ["dom", "lun", "mar", "mié", "jue", "vie", "sáb"];
-        let name = DAYS.get(self.day_of_week as usize).copied().unwrap_or("dom");
-        format!("{} {:02}:{:02}", name, self.hour, self.minute)
+        self.ddd_hhmm_for(lang::current())
     }
 }
 
@@ -423,6 +443,105 @@ pub fn extended_path(path: &Path) -> std::path::PathBuf {
     }
 }
 
+/// Lee un DWORD en Themes\Personalize (0 = oscuro, distinto de 0 = claro); usa `fallback` si falta.
+pub fn read_dark_theme(value_name: &str, fallback: bool) -> bool {
+    let sub = wide_str(OsStr::new(
+        r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+    ));
+    let mut key: HKEY = ptr::null_mut();
+    let rc = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_READ, &mut key) };
+    if rc != 0 || key.is_null() {
+        return fallback;
+    }
+    let name = wide_str(OsStr::new(value_name));
+    let mut ty: u32 = 0;
+    let mut val: u32 = 0;
+    let mut len: u32 = std::mem::size_of::<u32>() as u32;
+    let rc = unsafe {
+        RegQueryValueExW(
+            key,
+            name.as_ptr(),
+            ptr::null_mut(),
+            &mut ty,
+            &mut val as *mut u32 as *mut u8,
+            &mut len,
+        )
+    };
+    unsafe {
+        RegCloseKey(key);
+    }
+    if rc == 0 && ty == REG_DWORD {
+        val == 0
+    } else {
+        fallback
+    }
+}
+
+// Caché del modo de aplicaciones de Windows (AppsUseLightTheme): 0 = sin leer, 1 = claro, 2 = oscuro.
+static APP_DARK: AtomicU8 = AtomicU8::new(0);
+
+/// Lee AppsUseLightTheme y lo guarda en caché (si falta, claro = valor por defecto de Windows).
+pub fn init_app_dark_mode() -> bool {
+    let dark = read_dark_theme("AppsUseLightTheme", false);
+    APP_DARK.store(if dark { 2 } else { 1 }, Ordering::Release);
+    dark
+}
+
+/// Modo de aplicaciones de Windows en caché; si aún no se leyó, lo consulta una vez.
+pub fn app_is_dark() -> bool {
+    match APP_DARK.load(Ordering::Acquire) {
+        1 => false,
+        2 => true,
+        _ => init_app_dark_mode(),
+    }
+}
+
+/// Relee AppsUseLightTheme y devuelve true solo si cambió respecto al valor en caché.
+pub fn refresh_app_dark_mode() -> bool {
+    let next = if read_dark_theme("AppsUseLightTheme", false) {
+        2
+    } else {
+        1
+    };
+    let prev = APP_DARK.swap(next, Ordering::AcqRel);
+    prev != 0 && prev != next
+}
+
+/// Luminancia relativa sRGB según WCAG 2.1.
+pub fn rel_luminance(c: Color) -> f64 {
+    let lin = |ch: u8| {
+        let s = ch as f64 / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+}
+
+/// Relación de contraste WCAG entre dos colores opacos (de 1.0 a 21.0).
+pub fn contrast_ratio(a: Color, b: Color) -> f64 {
+    let la = rel_luminance(a);
+    let lb = rel_luminance(b);
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// Si `accent` no llega a 3:1 sobre `bg`, lo mezcla hacia `toward` en pasos chicos hasta lograrlo.
+pub fn readable_accent(accent: Color, bg: Color, toward: Color) -> Color {
+    if contrast_ratio(accent, bg) >= 3.0 {
+        return accent;
+    }
+    const STEPS: u32 = 40;
+    for step in 1..=STEPS {
+        let cand = Color::mix(accent, toward, step as f32 / STEPS as f32);
+        if contrast_ratio(cand, bg) >= 3.0 {
+            return cand;
+        }
+    }
+    toward
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -486,5 +605,29 @@ mod tests {
             extended_path(Path::new("rel/path")),
             std::path::PathBuf::from("rel/path")
         );
+    }
+
+    #[test]
+    fn readable_accent_handles_extremes_in_both_modes() {
+        let dark_bg = Color::rgb(0x26, 0x26, 0x24);
+        let dark_text = Color::rgb(0xF5, 0xF4, 0xEF);
+        let light_bg = Color::rgb(0xFA, 0xF9, 0xF5);
+        let light_text = Color::rgb(0x1F, 0x1E, 0x1D);
+
+        // Turquesa oscuro conserva su color exacto (#009CA6).
+        let teal = Color::rgb(0x00, 0x9C, 0xA6);
+        assert_eq!(readable_accent(teal, dark_bg, dark_text), teal);
+
+        let yellow = Color::rgb(0xFF, 0xFF, 0x00);
+        for (bg, text) in [(dark_bg, dark_text), (light_bg, light_text)] {
+            for sample in [Color::WHITE, Color::BLACK, yellow] {
+                let adj = readable_accent(sample, bg, text);
+                assert!(
+                    contrast_ratio(adj, bg) >= 3.0,
+                    "contraste insuficiente para {sample:?} sobre {bg:?}: {:.2}",
+                    contrast_ratio(adj, bg)
+                );
+            }
+        }
     }
 }

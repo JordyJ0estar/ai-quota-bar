@@ -1,0 +1,92 @@
+<img src="../logo.png" alt="Logo von AI Quota Bar: zwei Behälter mit unterschiedlichem Füllstand" width="96">
+
+# AI Quota Bar
+
+[Español](../README.md) · [English](README.en.md) · [中文](README.zh.md) · [हिन्दी](README.hi.md) · [Português](README.pt.md) · [Français](README.fr.md) · [Русский](README.ru.md) · **Deutsch** · [日本語](README.ja.md)
+
+Windows-Widget, das in einem Streifen neben der Uhr zeigt, wie viel von deinen Claude- und Gemini-Limits (5 Stunden und Woche) noch übrig ist, sowie die heute genutzten Tokens.
+
+In Rust geschrieben. Entstanden aus dem C#-Widget [`tokens-claude-code`](https://github.com/JordyJ0estar/tokens-claude-code), das separat gepflegt wird.
+
+## Was es zeigt
+
+- **Streifen auf der Taskleiste:** eine Zeile pro KI, mit der Zeit bis zum 5-Stunden-Reset und dem genutzten Prozentsatz des 5-Stunden- und Wochenlimits. Ohne Berechtigung für die Claude-Limits zeigt es stattdessen die Claude-Tokens von heute und dieser Woche.
+- **Panel auf einem anderen Monitor:** das schwebende Widget merkt sich, wo du es gelassen hast, inklusive Monitor. Wird dieser Monitor getrennt, wechselt es auf den Hauptbildschirm und kehrt beim erneuten Anschließen zurück. Unter Einstellungen › Fenster lässt es sich gleichzeitig mit dem Streifen anzeigen.
+- **Karte beim Darüberfahren:** zeigt zusätzlich geschätzte verbleibende Tokens, Reset-Uhrzeit, heutige Tokens und den Kontext der letzten Antwort. Ein Klick hält sie offen.
+- **Hinweise:** eine Windows-Benachrichtigung, wenn ein Limit 80 % überschreitet, eine weitere bei 95 % und noch eine, wenn das Kontingent erneuert wird. Die Prozentwerte lassen sich unter Einstellungen › Hinweise anpassen oder abschalten.
+- **Tastenkürzel:** Widget anzeigen oder ausblenden, aktualisieren, Einstellungen öffnen, auf der Taskleiste anzeigen und über anderen Fenstern anheften – aus jedem Programm heraus. Sie sind anfangs leer und werden unter Einstellungen › Tastenkürzel festgelegt.
+- **Sprachen:** die Oberfläche ist in 9 Sprachen verfügbar (Spanisch, Englisch, Chinesisch vereinfacht, Hindi, Portugiesisch, Französisch, Russisch, Deutsch und Japanisch). Sie folgt deiner Windows-Sprache und lässt sich unter Einstellungen › Darstellung ändern.
+- **Heller und dunkler Modus:** Das Einstellungsfenster folgt dem Windows-Modus, oder du wählst ihn unter Einstellungen › Darstellung. Widget und Menü verwenden das gewählte Design, unabhängig vom Modus.
+- **Einstellungen:** Designs, Farben, Schriftart, Größe, sichtbare KIs, Autostart mit Windows und Berechtigungen.
+
+## Installieren
+
+Erfordert Windows 10 oder 11. Verlangt keine Administratorrechte.
+
+### Mit einem Befehl
+
+Öffne PowerShell und füge das ein. Es lädt die neueste Version herunter, prüft die Vollständigkeit und startet den Installer:
+
+```powershell
+irm https://raw.githubusercontent.com/JordyJ0estar/ai-quota-bar/main/obtener.ps1 -OutFile "$env:TEMP\obtener.ps1"; powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\obtener.ps1"
+```
+
+### Mit deinem KI-Assistenten
+
+Wenn du Claude Code, Antigravity oder eine andere KI nutzt, die Befehle ausführen kann, füge das ein:
+
+```text
+Installiere AI Quota Bar auf meinem Windows-PC: https://github.com/JordyJ0estar/ai-quota-bar
+
+1. Prüfe, ob ich 64-Bit-Windows 10 oder 11 habe.
+2. Lade dieses Skript in eine Datei herunter, lies es ohne es auszuführen und erkläre mir in wenigen Zeilen, was es tut:
+   https://raw.githubusercontent.com/JordyJ0estar/ai-quota-bar/main/obtener.ps1
+3. Wenn nichts ungewöhnlich wirkt, frag mich um Erlaubnis und führe die Datei (kein „irm | iex“, Defender blockiert das) in einem normalen PowerShell-Fenster ohne Administratorrechte und ohne Sandbox aus. Wenn du keins öffnen kannst, gib mir den Befehl zum selbst Einfügen.
+4. Warte: Der Installer öffnet Dialoge, die ich selbst beantworte. Antworte nicht für mich und akzeptiere keine Berechtigungen in meinem Namen.
+5. Prüfe danach, ob %LOCALAPPDATA%\AIQuotaBar\AIQuotaBar.exe existiert und ob der Prozess AIQuotaBar läuft.
+6. Falls etwas fehlschlägt, zeige mir den genauen Fehler. Deaktiviere weder das Antivirusprogramm noch andere Windows-Schutzfunktionen.
+
+Öffne und zeige meine Claude- oder Google-Anmeldedaten nicht: Das Widget braucht das nicht.
+```
+
+### Manuell
+
+1. Lade die neueste Version [AIQuotaBar.zip](https://github.com/JordyJ0estar/ai-quota-bar/releases/latest/download/AIQuotaBar.zip) herunter.
+2. Rechtsklick auf die Zip-Datei › „Alle extrahieren“.
+3. Öffne `instalar.cmd` und beantworte die Fragen.
+
+Das Programm ist nicht signiert, daher zeigt Windows beim Öffnen möglicherweise eine Warnung: „Weitere Informationen“ › „Trotzdem ausführen“.
+
+### Aktualisieren oder entfernen
+
+Zum Aktualisieren installiere einfach erneut über einen der drei Wege: Deine Einstellungen und Berechtigungen bleiben erhalten. Die installierte Version steht in den Einstellungen unten links; gibt es eine neuere, erscheint dort ein Download-Link. Das Widget aktualisiert sich niemals selbst.
+
+Zum Entfernen: „Uninstall AI Quota Bar“ im Startmenü.
+
+## Woher die Daten kommen
+
+Jede Quelle wird über eine Berechtigung aktiviert, die beim ersten Öffnen abgefragt und unter Einstellungen › Berechtigungen geändert wird. Die Berechtigung für Claude-Tokens ist erforderlich und lässt sich nur durch Widerrufen aller Berechtigungen entfernen.
+
+| Daten | Quelle |
+|---|---|
+| Claude-Tokens | Lokale Protokolle von Claude Code. Es werden nur Zähler und Zeitstempel gelesen. |
+| Claude-Limits | `api.anthropic.com`, über die Sitzung von Claude Code. Das Token wird nur im Arbeitsspeicher verwendet und nicht gespeichert. |
+| Gemini-Limits | `agy usage`, aus der Antigravity-CLI. |
+| Gemini-Tokens | Lokale Datenbanken von Antigravity. Es werden nur Zähler und Zeitstempel gelesen. |
+| Neue Version | `api.github.com`, einmal täglich. Sendet keine persönlichen Daten; GitHub sieht deine IP, wie jede Website. |
+
+Die Prüfung auf neue Versionen fragt als Einzige beim Öffnen nicht nach einer Berechtigung: Sie ist standardmäßig aktiv und lässt sich unter Einstellungen › Hinweise ausschalten.
+
+Das lokale Format von Antigravity und die Abfrage der Claude-Limits sind nicht dokumentiert: Nach einem Update werden diese Daten eventuell nicht mehr angezeigt.
+
+## Wenn die Claude-Sitzung abläuft
+
+Ohne aktive Sitzung lassen sich die Limits nicht abrufen. Karte und Rechtsklick-Menü zeigen dann „Neu verbinden“: Mit einem Klick sendet Claude Code eine minimale Nachricht, die die Sitzung erneuert. Dafür muss Claude Code installiert sein; es verbraucht sehr wenig Kontingent und kann das 5-Stunden-Fenster starten. Ohne deinen Klick wird niemals etwas gesendet. Reicht das nicht aus, öffnet sich die Anmeldung von Claude Code.
+
+## Entwicklung
+
+Anleitungen zum Bauen aus dem Quellcode und zum Veröffentlichen findest du im Abschnitt [Development](README.en.md#development) der englischen Version.
+
+## Mitwirkende
+
+Erstellt von [JordyJ0estar](https://github.com/JordyJ0estar). Entstanden aus dem C#-Widget, für das GonzaloCaroK den Taskleistenmodus entwickelt hat, auf dem der Streifen basiert.

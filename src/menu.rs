@@ -1,41 +1,59 @@
 // Menú contextual y desplegable dibujado por el dueño (HMENU con MFT_OWNERDRAW), sin ordinales de uxtheme.
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::{c_void, OsStr};
 use std::mem::{size_of, zeroed};
 use std::ptr;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{
-    BitBlt, CreateSolidBrush, DeleteObject, MonitorFromPoint, HBRUSH, HGDIOBJ,
-    MONITOR_DEFAULTTONEAREST, SRCCOPY,
+    BitBlt, ClientToScreen, CreateSolidBrush, DeleteObject, FillRect, FrameRect, GetWindowDC,
+    MonitorFromPoint, ReleaseDC, WindowFromDC, HBRUSH, HDC, HGDIOBJ, MONITOR_DEFAULTTONEAREST,
+    SRCCOPY,
 };
 use windows_sys::Win32::UI::Controls::{
     DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_DISABLED, ODS_GRAYED, ODS_SELECTED, ODT_MENU,
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetSystemMetricsForDpi, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, GetSystemMetrics, InsertMenuItemW, PostMessageW,
-    SetForegroundWindow, SetMenuInfo, SystemParametersInfoW, TrackPopupMenuEx, HMENU, MENUINFO,
-    MENUITEMINFOW, MFS_CHECKED, MFS_DISABLED, MFT_OWNERDRAW, MFT_SEPARATOR, MF_CHECKED, MF_GRAYED,
-    MF_SEPARATOR, MF_STRING, MIIM_DATA, MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIIM_STRING,
-    MIM_BACKGROUND, MNC_EXECUTE, MNC_IGNORE, MNC_SELECT, SM_CXMENUCHECK, TPM_NONOTIFY,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, TPMPARAMS, WM_NULL,
+    AppendMenuW, CallWindowProcW, CreatePopupMenu, DefWindowProcW, DestroyMenu, GetClassNameW,
+    GetClientRect, GetSystemMetrics, GetWindowRect, GetWindowThreadProcessId, InsertMenuItemW,
+    PostMessageW, SetForegroundWindow, SetMenuInfo, SetWindowLongPtrW, SystemParametersInfoW,
+    TrackPopupMenuEx, GWLP_WNDPROC, HMENU, MENUINFO, MENUITEMINFOW, MFS_CHECKED, MFS_DISABLED,
+    MFT_OWNERDRAW, MFT_SEPARATOR, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MIIM_DATA,
+    MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIIM_STRING, MIM_BACKGROUND, MNC_EXECUTE, MNC_IGNORE,
+    MNC_SELECT, SM_CXMENUCHECK, TPM_NOANIMATION, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TPMPARAMS,
+    WM_NCDESTROY, WM_NCPAINT, WM_NULL, WM_PRINT, WNDPROC,
 };
 
 use crate::app;
 use crate::config::Settings;
-use crate::gfx::{Align, Bitmap, Canvas, Color, Font, Rect, Weight};
-use crate::util::wide_str;
+use crate::gfx::{self, Align, Bitmap, Canvas, Color, Font, Rect, Weight};
+use crate::lang;
+use crate::util::{self, wide_str};
 
 const SPI_GETHIGHCONTRAST: u32 = 0x0042;
 const HCF_HIGHCONTRASTON: u32 = 0x0000_0001;
 const GLYPH_CHECK: &str = "\u{E73E}";
+const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+const DWMWCP_ROUNDSMALL: i32 = 3;
+const DWMWA_BORDER_COLOR: u32 = 34;
+const PRF_NONCLIENT: u32 = 0x0000_0002;
 
 #[repr(C)]
 struct HighContrastW {
     cb_size: u32,
     dw_flags: u32,
     lpsz_default_scheme: *mut u16,
+}
+
+/// Muestra de colores de un tema al final de un ítem del menú: fondo, barra y acento.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MenuSwatch {
+    pub bg: Color,
+    pub bar: Color,
+    pub accent: Color,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,11 +64,12 @@ pub enum MenuItem {
         icon: Option<&'static str>,
         checked: bool,
         disabled: bool,
+        swatch: Option<MenuSwatch>,
     },
     Separator,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MenuPalette {
     pub bg: Color,
     pub fg: Color,
@@ -91,7 +110,8 @@ impl MenuPalette {
         };
         let bg = get("bg");
         let fg = get("fg");
-        let accent = get("accent");
+        let bar = get("bar");
+        let accent = util::readable_accent(bar, bg, fg);
         let dim = Color::mix(fg, bg, 0.4);
         Self::new(bg, fg, accent, dim)
     }
@@ -112,11 +132,12 @@ struct MenuFonts {
 
 impl MenuFonts {
     fn new(scale: f32) -> Self {
-        // Segoe UI 9 pt (12 px a 96 DPI) y la misma fuente de glifos de la tarjeta.
+        // Fuente de interfaz según el idioma a 9 pt (12 px a 96 DPI) y glifos de la tarjeta.
         let text_px = (9.0 * (4.0 / 3.0) * scale).max(6.0);
         let icon_px = (12.0 * scale).max(6.0);
+        let ui_fam = gfx::ui_font_family(lang::current());
         Self {
-            text: Font::new("Segoe UI", text_px, Weight::Regular),
+            text: Font::new(ui_fam, text_px, Weight::Regular),
             icon: Font::new("Segoe MDL2 Assets", icon_px, Weight::Regular),
         }
     }
@@ -130,6 +151,9 @@ struct MenuMetrics {
     icon_w: f32,
     icon_gap: f32,
     pad_r: f32,
+    swatch_w: f32,
+    swatch_h: f32,
+    swatch_gap: f32,
 }
 
 impl MenuMetrics {
@@ -138,15 +162,23 @@ impl MenuMetrics {
         let icon_w = (16.0 * scale).round();
         let icon_gap = (10.0 * scale).round();
         let pad_r = (16.0 * scale).round();
+        let swatch_w = (28.0 * scale).round();
+        let swatch_h = (14.0 * scale).round();
+        let swatch_gap = (12.0 * scale).round();
         let mut scratch = Bitmap::new(1, 1);
         let mc = scratch.canvas();
         let mut max_text = 0.0f32;
+        let mut has_swatch = false;
         for item in items {
-            if let MenuItem::Action { label, .. } = item {
+            if let MenuItem::Action { label, swatch, .. } = item {
                 max_text = max_text.max(mc.measure(label, &fonts.text).0);
+                if swatch.is_some() {
+                    has_swatch = true;
+                }
             }
         }
-        let natural = (pad_l + icon_w + icon_gap + max_text + pad_r).ceil() as i32;
+        let swatch_extra = if has_swatch { swatch_gap + swatch_w } else { 0.0 };
+        let natural = (pad_l + icon_w + icon_gap + max_text + swatch_extra + pad_r).ceil() as i32;
         let item_w = min_width.map_or(natural, |m| natural.max(m)).max(1);
         let item_h = (32.0 * scale).round().max(18.0) as i32;
         let sep_h = (9.0 * scale).round().max(5.0) as i32;
@@ -158,6 +190,9 @@ impl MenuMetrics {
             icon_w,
             icon_gap,
             pad_r,
+            swatch_w,
+            swatch_h,
+            swatch_gap,
         }
     }
 }
@@ -172,10 +207,19 @@ struct ActiveMenu {
     metrics: MenuMetrics,
     buf: Bitmap,
     selected_pos: Option<usize>,
+    popup_styled: bool,
+}
+
+struct PopupFrame {
+    orig: WNDPROC,
+    bg: Color,
+    border: Color,
+    draw_outer_border: bool,
 }
 
 thread_local! {
     static ACTIVE: RefCell<Option<ActiveMenu>> = const { RefCell::new(None) };
+    static POPUPS: RefCell<HashMap<isize, PopupFrame>> = RefCell::new(HashMap::new());
 }
 
 struct ActiveGuard;
@@ -303,6 +347,7 @@ pub fn show_popup(
             metrics,
             buf,
             selected_pos: None,
+            popup_styled: false,
         });
     });
     let _active_guard = ActiveGuard;
@@ -351,7 +396,9 @@ fn track_menu(owner: HWND, hmenu: HMENU, anchor: PopupAnchor) -> i32 {
     unsafe {
         SetForegroundWindow(owner);
     }
-    let flags = anchor.flags | TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY;
+    // Sin animación el primer pintado llega a la ventana real y el marco se arregla desde el inicio.
+    let flags =
+        anchor.flags | TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY | TPM_NOANIMATION;
     let cmd = if let Some(rc) = anchor.exclude {
         let tpm = TPMPARAMS {
             cbSize: size_of::<TPMPARAMS>() as u32,
@@ -444,17 +491,17 @@ pub unsafe fn on_draw_item(lparam: LPARAM) -> bool {
     if d.CtlType != ODT_MENU {
         return false;
     }
-    ACTIVE.with(|a| {
+    let (handled, style_pal) = ACTIVE.with(|a| {
         let mut borrow = a.borrow_mut();
         let Some(st) = borrow.as_mut() else {
-            return false;
+            return (false, None);
         };
         if d.hwndItem != st.hmenu as HWND {
-            return false;
+            return (false, None);
         }
         let idx = d.itemData;
         let Some(item) = st.items.get(idx).cloned() else {
-            return false;
+            return (false, None);
         };
         let w = (d.rcItem.right - d.rcItem.left).max(1);
         let h = (d.rcItem.bottom - d.rcItem.top).max(1);
@@ -494,8 +541,207 @@ pub unsafe fn on_draw_item(lparam: LPARAM) -> bool {
             0,
             SRCCOPY,
         );
-        true
-    })
+        let style_pal = (!st.popup_styled).then_some(st.palette);
+        (true, style_pal)
+    });
+    // Sin préstamo de ACTIVE: DWM y la subclase del popup pueden despachar mensajes Win32.
+    if let Some(pal) = style_pal {
+        if style_popup_from_dc(d.hDC, pal) {
+            ACTIVE.with(|a| {
+                if let Some(st) = a.borrow_mut().as_mut() {
+                    st.popup_styled = true;
+                }
+            });
+        }
+    }
+    handled
+}
+
+/// Redondea y subclasea la ventana `#32768` del menú para reemplazar el marco gris de Windows.
+unsafe fn style_popup_from_dc(hdc: HDC, palette: MenuPalette) -> bool {
+    let hwnd = WindowFromDC(hdc);
+    if hwnd.is_null() {
+        return false;
+    }
+    let mut cls = [0u16; 32];
+    let n = GetClassNameW(hwnd, cls.as_mut_ptr(), cls.len() as i32);
+    if n <= 0 || String::from_utf16_lossy(&cls[..n as usize]) != "#32768" {
+        return false;
+    }
+    let mut pid: u32 = 0;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    if pid != std::process::id() {
+        return false;
+    }
+
+    let border = Color::mix(palette.bg, palette.fg, 0.18);
+    let round: i32 = DWMWCP_ROUNDSMALL;
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_WINDOW_CORNER_PREFERENCE,
+        &round as *const i32 as *const c_void,
+        size_of::<i32>() as u32,
+    );
+    let border_ref: u32 = border.to_colorref();
+    let dwm_border_ok = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_BORDER_COLOR,
+        &border_ref as *const u32 as *const c_void,
+        size_of::<u32>() as u32,
+    ) == 0;
+    let draw_outer = !dwm_border_ok;
+
+    let key = hwnd as isize;
+    let already = POPUPS.with(|p| {
+        let mut map = p.borrow_mut();
+        if let Some(frame) = map.get_mut(&key) {
+            frame.bg = palette.bg;
+            frame.border = border;
+            frame.draw_outer_border = draw_outer;
+            true
+        } else {
+            false
+        }
+    });
+    if !already {
+        let proc_ptr = popup_wnd_proc as *const () as isize;
+        let prev = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, proc_ptr);
+        if prev != 0 && prev != proc_ptr {
+            let orig: WNDPROC = Some(std::mem::transmute::<
+                isize,
+                unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
+            >(prev));
+            POPUPS.with(|p| {
+                p.borrow_mut().insert(
+                    key,
+                    PopupFrame {
+                        orig,
+                        bg: palette.bg,
+                        border,
+                        draw_outer_border: draw_outer,
+                    },
+                );
+            });
+        }
+    }
+    paint_popup_nc(hwnd, ptr::null_mut(), palette.bg, border, draw_outer);
+    true
+}
+
+unsafe extern "system" fn popup_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let key = hwnd as isize;
+    if msg == WM_NCDESTROY {
+        let frame = POPUPS.with(|p| p.borrow_mut().remove(&key));
+        if let Some(f) = frame {
+            if let Some(orig) = f.orig {
+                SetWindowLongPtrW(hwnd, GWLP_WNDPROC, orig as isize);
+                return CallWindowProcW(Some(orig), hwnd, msg, wparam, lparam);
+            }
+        }
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+
+    let info = POPUPS.with(|p| {
+        p.borrow()
+            .get(&key)
+            .map(|f| (f.orig, f.bg, f.border, f.draw_outer_border))
+    });
+    let Some((orig, bg, border, draw_outer)) = info else {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    };
+
+    let res = CallWindowProcW(orig, hwnd, msg, wparam, lparam);
+    if msg == WM_NCPAINT {
+        paint_popup_nc(hwnd, ptr::null_mut(), bg, border, draw_outer);
+    } else if msg == WM_PRINT {
+        let flags = lparam as u32;
+        if (flags & PRF_NONCLIENT) != 0 && wparam != 0 {
+            paint_popup_nc(hwnd, wparam as HDC, bg, border, draw_outer);
+        }
+    }
+    res
+}
+
+/// Pinta la banda no cliente del popup con el fondo del menú y un borde de 1 px si DWM no lo puso.
+unsafe fn paint_popup_nc(
+    hwnd: HWND,
+    target_dc: HDC,
+    bg: Color,
+    border: Color,
+    draw_outer_border: bool,
+) {
+    let mut wr: RECT = zeroed();
+    let mut cr: RECT = zeroed();
+    if GetWindowRect(hwnd, &mut wr) == 0 || GetClientRect(hwnd, &mut cr) == 0 {
+        return;
+    }
+    let w = wr.right - wr.left;
+    let h = wr.bottom - wr.top;
+    if w <= 0 || h <= 0 {
+        return;
+    }
+
+    let mut tl = POINT {
+        x: cr.left,
+        y: cr.top,
+    };
+    let mut br = POINT {
+        x: cr.right,
+        y: cr.bottom,
+    };
+    ClientToScreen(hwnd, &mut tl);
+    ClientToScreen(hwnd, &mut br);
+    let cl = (tl.x - wr.left).clamp(0, w);
+    let ct = (tl.y - wr.top).clamp(0, h);
+    let cr_x = (br.x - wr.left).clamp(cl, w);
+    let cb = (br.y - wr.top).clamp(ct, h);
+
+    let (hdc, owned) = if !target_dc.is_null() {
+        (target_dc, false)
+    } else {
+        let dc = GetWindowDC(hwnd);
+        if dc.is_null() {
+            return;
+        }
+        (dc, true)
+    };
+
+    let bg_brush = SolidBrushGuard::new(bg);
+    if !bg_brush.0.is_null() {
+        let bands = [
+            RECT { left: 0, top: 0, right: w, bottom: ct },
+            RECT { left: 0, top: cb, right: w, bottom: h },
+            RECT { left: 0, top: ct, right: cl, bottom: cb },
+            RECT { left: cr_x, top: ct, right: w, bottom: cb },
+        ];
+        for band in &bands {
+            if band.right > band.left && band.bottom > band.top {
+                FillRect(hdc, band, bg_brush.0);
+            }
+        }
+    }
+
+    if draw_outer_border {
+        let border_brush = SolidBrushGuard::new(border);
+        if !border_brush.0.is_null() {
+            let outer = RECT {
+                left: 0,
+                top: 0,
+                right: w,
+                bottom: h,
+            };
+            FrameRect(hdc, &outer, border_brush.0);
+        }
+    }
+
+    if owned {
+        ReleaseDC(hwnd, hdc);
+    }
 }
 
 /// Responde a WM_MENUCHAR para conservar atajos por inicial o mnemónico en ítems owner-draw.
@@ -539,6 +785,7 @@ fn draw_item(
             icon,
             checked,
             disabled,
+            swatch,
             ..
         } => {
             let is_disabled = *disabled || force_disabled;
@@ -561,7 +808,12 @@ fn draw_item(
                 c.text(GLYPH_CHECK, &fonts.icon, col, icon_rect, Align::Center, Align::Center);
             }
             let text_x = r.x + metrics.pad_l + metrics.icon_w + metrics.icon_gap;
-            let text_w = (r.right() - text_x - metrics.pad_r).max(1.0);
+            let right_extra = if swatch.is_some() {
+                metrics.swatch_gap + metrics.swatch_w
+            } else {
+                0.0
+            };
+            let text_w = (r.right() - text_x - metrics.pad_r - right_extra).max(1.0);
             let text_col = if is_disabled { palette.dim } else { palette.fg };
             c.text(
                 label,
@@ -571,6 +823,19 @@ fn draw_item(
                 Align::Near,
                 Align::Center,
             );
+            if let Some(sw) = swatch {
+                let sx = r.right() - metrics.pad_r - metrics.swatch_w;
+                let sy = r.y + ((r.h - metrics.swatch_h) / 2.0).round();
+                let sr = Rect::new(sx, sy, metrics.swatch_w, metrics.swatch_h);
+                let border = Color::mix(palette.bg, palette.fg, 0.22);
+                c.fill_round(sr, (4.0 * scale).round(), sw.bg, Some(border));
+                let dot = (6.0 * scale).round().max(3.0);
+                let gap = (4.0 * scale).round().max(2.0);
+                let dx = sx + ((metrics.swatch_w - (2.0 * dot + gap)) / 2.0).round();
+                let dy = sy + ((metrics.swatch_h - dot) / 2.0).round();
+                c.fill_ellipse(Rect::new(dx, dy, dot, dot), sw.bar);
+                c.fill_ellipse(Rect::new(dx + dot + gap, dy, dot, dot), sw.accent);
+            }
         }
     }
 }
@@ -689,32 +954,29 @@ mod tests {
     use crate::gfx::Token;
     use windows_sys::Win32::UI::WindowsAndMessaging::GetMenuItemInfoW;
 
-    fn rel_luminance(c: Color) -> f64 {
-        let lin = |ch: u8| {
-            let s = ch as f64 / 255.0;
-            if s <= 0.04045 {
-                s / 12.92
-            } else {
-                ((s + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
-    }
-
-    fn contrast_ratio(a: Color, b: Color) -> f64 {
-        let la = rel_luminance(a);
-        let lb = rel_luminance(b);
-        (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
-    }
-
     #[test]
     fn all_builtin_themes_meet_wcag_aa_normal_and_hover() {
         for &(name, _) in &THEMES {
             let mut s = Settings::default();
             s.set_theme(name);
-            let p = MenuPalette::from_settings(&s);
-            let c_norm = contrast_ratio(p.fg, p.bg);
-            let c_hover = contrast_ratio(p.fg, p.hover);
+            let p_auto = {
+                s.set_mode("auto");
+                MenuPalette::from_settings(&s)
+            };
+            let p_light = {
+                s.set_mode("claro");
+                MenuPalette::from_settings(&s)
+            };
+            let p_dark = {
+                s.set_mode("oscuro");
+                MenuPalette::from_settings(&s)
+            };
+            assert_eq!(p_auto, p_light, "tema {name}: el menú no debe cambiar con el modo");
+            assert_eq!(p_auto, p_dark, "tema {name}: el menú no debe cambiar con el modo");
+
+            let c_norm = util::contrast_ratio(p_auto.fg, p_auto.bg);
+            let c_hover = util::contrast_ratio(p_auto.fg, p_auto.hover);
+            let c_acc = util::contrast_ratio(p_auto.accent, p_auto.bg);
             assert!(
                 c_norm >= 4.5,
                 "tema {name}: contraste normal {c_norm:.2} < 4.5"
@@ -723,9 +985,36 @@ mod tests {
                 c_hover >= 4.5,
                 "tema {name}: contraste hover {c_hover:.2} < 4.5"
             );
+            assert!(
+                c_acc >= 3.0,
+                "tema {name}: contraste marca {c_acc:.2} < 3.0"
+            );
             // El hover debe distinguirse del fondo sin ser el azul de Windows.
-            assert_ne!(p.hover, p.bg, "tema {name}: hover igual al fondo");
+            assert_ne!(p_auto.hover, p_auto.bg, "tema {name}: hover igual al fondo");
         }
+
+        // Con tema personalizado sigue sus propios colores e ignora el modo de Ajustes.
+        let mut custom = Settings::default();
+        custom.set_color("bg", "#123456");
+        custom.set_color("fg", "#F0F0F0");
+        custom.set_color("bar", "#123456");
+        let p_auto = {
+            custom.set_mode("auto");
+            MenuPalette::from_settings(&custom)
+        };
+        let p_light = {
+            custom.set_mode("claro");
+            MenuPalette::from_settings(&custom)
+        };
+        let p_dark = {
+            custom.set_mode("oscuro");
+            MenuPalette::from_settings(&custom)
+        };
+        assert_eq!(p_auto, p_light);
+        assert_eq!(p_auto, p_dark);
+        assert_eq!(p_auto.bg, Color::from_hex("#123456").unwrap());
+        assert_eq!(p_auto.fg, Color::from_hex("#F0F0F0").unwrap());
+        assert!(util::contrast_ratio(p_auto.accent, p_auto.bg) >= 3.0);
     }
 
     #[test]
@@ -737,6 +1026,7 @@ mod tests {
                 icon: None,
                 checked: false,
                 disabled: false,
+                swatch: None,
             },
             MenuItem::Action {
                 id: 2,
@@ -744,6 +1034,7 @@ mod tests {
                 icon: None,
                 checked: false,
                 disabled: false,
+                swatch: None,
             },
             MenuItem::Separator,
             MenuItem::Action {
@@ -752,6 +1043,7 @@ mod tests {
                 icon: None,
                 checked: false,
                 disabled: false,
+                swatch: None,
             },
             MenuItem::Action {
                 id: 4,
@@ -759,6 +1051,7 @@ mod tests {
                 icon: None,
                 checked: false,
                 disabled: true,
+                swatch: None,
             },
         ];
         // Coincidencia única -> ejecuta directo
@@ -784,6 +1077,7 @@ mod tests {
                 icon: Some("\u{E713}"),
                 checked: false,
                 disabled: false,
+                swatch: None,
             },
             MenuItem::Separator,
             MenuItem::Action {
@@ -792,6 +1086,7 @@ mod tests {
                 icon: Some("\u{E711}"),
                 checked: false,
                 disabled: false,
+                swatch: None,
             },
         ];
         insert_owner_draw_items(menu.0, &items);
@@ -819,6 +1114,7 @@ mod tests {
                 icon: Some("\u{E72C}"),
                 checked: false,
                 disabled: false,
+                swatch: None,
             },
             MenuItem::Separator,
             MenuItem::Action {
@@ -827,6 +1123,7 @@ mod tests {
                 icon: Some("\u{E895}"),
                 checked: false,
                 disabled: false,
+                swatch: None,
             },
             MenuItem::Action {
                 id: 1005,
@@ -834,6 +1131,7 @@ mod tests {
                 icon: None,
                 checked: true,
                 disabled: false,
+                swatch: None,
             },
         ];
         for theme in ["Turquesa", "Turquesa claro"] {

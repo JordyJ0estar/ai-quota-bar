@@ -13,6 +13,7 @@ mod gemini;
 #[allow(dead_code)]
 mod gfx;
 mod hotkeys;
+mod lang;
 mod menu;
 #[allow(dead_code)]
 mod model;
@@ -279,6 +280,8 @@ impl Drop for OwnedHandle {
 }
 
 fn main() {
+    lang::apply("auto");
+    util::init_app_dark_mode();
     let started = Instant::now();
     let args: Vec<String> = std::env::args().collect();
 
@@ -358,6 +361,9 @@ fn main() {
     }
 
     let paths = Paths::resolve();
+    // Si ya existe settings.json (p. ej. tras revocar permisos), aplica su idioma antes de mostrar diálogos.
+    let pre_settings = Settings::load(&paths.file("settings.json"));
+    lang::apply(&pre_settings.language);
     let consent = if is_bench && demo {
         Consent::default()
     } else {
@@ -401,6 +407,7 @@ fn main() {
         settings.set_theme("Turquesa");
     }
 
+    lang::apply(&settings.language);
     app::init(settings, consent.clone(), is_bench);
     sync_policy();
 
@@ -463,11 +470,12 @@ fn main() {
 }
 
 fn ask_consent(notice: &str, optional: bool) -> bool {
-    let text = format!(
-        "{}\n\n¿Permitir?{}",
-        notice,
-        if optional { " (opcional)" } else { "" }
-    );
+    let suffix = if optional {
+        lang::t(" (opcional)", " (optional)")
+    } else {
+        ""
+    };
+    let text = tr!("{}\n\n¿Permitir?{}", "{}\n\nAllow?{}", notice, suffix);
     let text_w = wide_str(OsStr::new(&text));
     let cap_w = wide_str(OsStr::new(APP_NAME));
     unsafe {
@@ -507,7 +515,7 @@ fn merge_cmd(prev: WorkerCmd, next: WorkerCmd) -> WorkerCmd {
 
 fn set_reactivating_note(view: &mut View) {
     if let Some(p) = view.providers.iter_mut().find(|p| p.name == "Claude") {
-        p.note = Some("Reactivando la sesión…".to_string());
+        p.note = Some(lang::t("Reactivando la sesión…", "Reconnecting session…").to_string());
         p.warn = false;
         p.action = None;
     }
@@ -1034,6 +1042,10 @@ fn run_bench() {
         .save_png(&bench_sibling(&ctx.file, "-menu.png"));
     let _ = menu::render_offscreen(&menu_items, &menu_pal, scale, Some(tray::IDM_REFRESH))
         .save_png(&bench_sibling(&ctx.file, "-menu-hover.png"));
+    let theme_items = settings_ui::theme_dropdown_items(&menu_settings);
+    let theme_pal = settings_ui::dropdown_palette(&menu_settings);
+    let _ = menu::render_offscreen(&theme_items, &theme_pal, scale, None)
+        .save_png(&bench_sibling(&ctx.file, "-menu-temas.png"));
 
     // 3 s en reposo bombeando mensajes para medir memoria en estado estable
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -1144,9 +1156,17 @@ fn query_cpu_ms() -> f64 {
 
 /// Vista fija para `--bench --demo` (y con `--vencida`, Claude con sesión vencida y acción Reactivar).
 fn demo_view(vencida: bool) -> View {
+    let lbl_5h = lang::t("5 horas", "5 hours");
+    let lbl_week = lang::t("Semana", "Week");
+    let short_wk = lang::t("Sem", "Wk");
     let (claude_note, claude_warn, claude_action) = if vencida {
         (
-            Some("de hace 12 min · la sesión de Claude venció".to_string()),
+            Some(tr!(
+                "de hace {} min · {}",
+                "{} min ago · {}",
+                12,
+                lang::t("la sesión de Claude venció", "Claude session expired")
+            )),
             true,
             Some(NeedsSession::Renew),
         )
@@ -1156,86 +1176,91 @@ fn demo_view(vencida: bool) -> View {
     let providers = vec![
         Provider {
             name: "Claude".to_string(),
-            today: Some("hoy 33.9M".to_string()),
+            today: Some(tr!("hoy {}", "today {}", "33.9M")),
             rows: vec![
                 Row {
-                    label: "5 horas".to_string(),
+                    label: lbl_5h.to_string(),
                     short: "5h",
                     pct: Some(59.0),
                     level: Level::Ok,
                     right: "0h 26m".to_string(),
-                    left: "quedan ~8.6M".to_string(),
-                    at: "jue 02:33".to_string(),
-                    hint: "usados en este PC 12.4M".to_string(),
+                    left: tr!("quedan ~{}", "~{} left", "8.6M"),
+                    at: format!("{} 02:33", lang::t("jue", "Thu")),
+                    hint: tr!("usados en este PC {}", "used on this PC {}", "12.4M"),
                 },
                 Row {
-                    label: "Semana".to_string(),
-                    short: "Sem",
+                    label: lbl_week.to_string(),
+                    short: short_wk,
                     pct: Some(67.0),
                     level: Level::Warn,
                     right: "3 d".to_string(),
-                    left: "quedan ~70.3M".to_string(),
-                    at: "dom 23:00".to_string(),
-                    hint: "usados en este PC 142.8M".to_string(),
+                    left: tr!("quedan ~{}", "~{} left", "70.3M"),
+                    at: format!("{} 23:00", lang::t("dom", "Sun")),
+                    hint: tr!("usados en este PC {}", "used on this PC {}", "142.8M"),
                 },
             ],
             note: claude_note,
             warn: claude_warn,
             action: claude_action,
-            hint: Some("usuario@ejemplo.com".to_string()),
+            hint: Some(lang::t("usuario@ejemplo.com", "user@example.com").to_string()),
         },
         Provider {
             name: "Gemini".to_string(),
-            today: Some("hoy 1.2M".to_string()),
+            today: Some(tr!("hoy {}", "today {}", "1.2M")),
             rows: vec![
                 Row {
-                    label: "5 horas".to_string(),
+                    label: lbl_5h.to_string(),
                     short: "5h",
                     pct: Some(7.0),
                     level: Level::Ok,
                     right: "3h 52m".to_string(),
-                    left: "quedan ~15.9M".to_string(),
-                    at: "jue 06:00".to_string(),
-                    hint: "usados en este PC 1.2M".to_string(),
+                    left: tr!("quedan ~{}", "~{} left", "15.9M"),
+                    at: format!("{} 06:00", lang::t("jue", "Thu")),
+                    hint: tr!("usados en este PC {}", "used on this PC {}", "1.2M"),
                 },
                 Row {
-                    label: "Semana".to_string(),
-                    short: "Sem",
+                    label: lbl_week.to_string(),
+                    short: short_wk,
                     pct: Some(3.0),
                     level: Level::Ok,
                     right: "6 d".to_string(),
-                    left: "quedan ~155.2M".to_string(),
-                    at: "mié 00:00".to_string(),
-                    hint: "usados en este PC 4.8M".to_string(),
+                    left: tr!("quedan ~{}", "~{} left", "155.2M"),
+                    at: format!("{} 00:00", lang::t("mié", "Wed")),
+                    hint: tr!("usados en este PC {}", "used on this PC {}", "4.8M"),
                 },
             ],
-            note: Some("de hace 12 min · agy tardó demasiado en responder".to_string()),
+            note: Some(tr!(
+                "de hace {} min · {}",
+                "{} min ago · {}",
+                12,
+                lang::t("agy tardó demasiado en responder", "agy timed out")
+            )),
             warn: true,
             action: None,
             hint: None,
         },
         Provider {
-            name: "Claude y GPT (Antigravity)".to_string(),
+            name: lang::t("Claude y GPT (Antigravity)", "Claude & GPT (Antigravity)").to_string(),
             today: None,
             rows: vec![
                 Row {
-                    label: "5 horas".to_string(),
+                    label: lbl_5h.to_string(),
                     short: "5h",
                     pct: Some(100.0),
                     level: Level::Bad,
                     right: "1h 15m".to_string(),
                     left: String::new(),
-                    at: "jue 03:22".to_string(),
+                    at: format!("{} 03:22", lang::t("jue", "Thu")),
                     hint: String::new(),
                 },
                 Row {
-                    label: "Semana".to_string(),
-                    short: "Sem",
+                    label: lbl_week.to_string(),
+                    short: short_wk,
                     pct: Some(42.0),
                     level: Level::Ok,
                     right: "5 d".to_string(),
                     left: String::new(),
-                    at: "mar 00:00".to_string(),
+                    at: format!("{} 00:00", lang::t("mar", "Tue")),
                     hint: String::new(),
                 },
             ],
@@ -1248,34 +1273,34 @@ fn demo_view(vencida: bool) -> View {
 
     let local = vec![
         LocalRow {
-            label: "Sesión".to_string(),
+            label: lang::t("Sesión", "Session").to_string(),
             total: "12.4M".to_string(),
             avg: "18.2M".to_string(),
             pct: "68%".to_string(),
             level: Level::Ok,
             output: "84.2K".to_string(),
             avg_output: "112.5K".to_string(),
-            hint: "Output 84.2K · prom 112.5K".to_string(),
+            hint: tr!("Output {} · prom {}", "Output {} · avg {}", "84.2K", "112.5K"),
         },
         LocalRow {
-            label: "Hoy".to_string(),
+            label: lang::t("Hoy", "Today").to_string(),
             total: "33.9M".to_string(),
             avg: "38.1M".to_string(),
             pct: "89%".to_string(),
             level: Level::Warn,
             output: "210.4K".to_string(),
             avg_output: "240.1K".to_string(),
-            hint: "Output 210.4K · prom 240.1K".to_string(),
+            hint: tr!("Output {} · prom {}", "Output {} · avg {}", "210.4K", "240.1K"),
         },
         LocalRow {
-            label: "Semana".to_string(),
+            label: lbl_week.to_string(),
             total: "182.4M".to_string(),
             avg: "154M".to_string(),
             pct: "118%".to_string(),
             level: Level::Bad,
             output: "1.1M".to_string(),
             avg_output: "920.5K".to_string(),
-            hint: "Output 1.1M · prom 920.5K".to_string(),
+            hint: tr!("Output {} · prom {}", "Output {} · avg {}", "1.1M", "920.5K"),
         },
     ];
 
@@ -1291,7 +1316,7 @@ fn demo_view(vencida: bool) -> View {
                     pct: Some(59.0),
                 },
                 StripCell {
-                    label: "Sem".to_string(),
+                    label: short_wk.to_string(),
                     text: "67%".to_string(),
                     level: Level::Warn,
                     pct: Some(67.0),
@@ -1309,7 +1334,7 @@ fn demo_view(vencida: bool) -> View {
                     pct: Some(7.0),
                 },
                 StripCell {
-                    label: "Sem".to_string(),
+                    label: short_wk.to_string(),
                     text: "3%".to_string(),
                     level: Level::Ok,
                     pct: Some(3.0),
@@ -1321,8 +1346,8 @@ fn demo_view(vencida: bool) -> View {
     View {
         providers,
         local,
-        context: Some("Contexto 120.1K".to_string()),
-        footer: "act. 01:33".to_string(),
+        context: Some(tr!("Contexto {}", "Context {}", "120.1K")),
+        footer: tr!("act. {}", "upd. {}", "01:33"),
         mini: "Claude 59% · Gemini 7%".to_string(),
         mini_pct: String::new(),
         mini_level: Level::Ok,

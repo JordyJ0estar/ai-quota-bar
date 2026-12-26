@@ -84,11 +84,12 @@ pub fn set_consent(c: Consent) {
     crate::request_refresh(true);
 }
 
-/// Puerto de ResetLook: vuelve al estilo, fuente, opacidad y tema por defecto sin tocar ventana ni favoritos.
+/// Puerto de ResetLook: vuelve al estilo, modo, fuente, opacidad y tema por defecto sin tocar ventana ni favoritos.
 pub fn reset_look() {
     let fresh = Settings::default();
     change(|s| {
         s.style = fresh.style;
+        s.mode = fresh.mode;
         s.font = fresh.font;
         s.font_size = fresh.font_size;
         s.opacity = fresh.opacity;
@@ -147,6 +148,8 @@ mod tests {
     fn change_and_reset_look_preserve_window_flags_and_favorites() {
         change(|s| {
             s.style = "clasico".to_string();
+            s.set_mode("claro");
+            s.language = "en".to_string();
             s.font = "Arial".to_string();
             s.font_size = 14.0;
             s.opacity = 0.5;
@@ -161,6 +164,8 @@ mod tests {
         let s = settings();
         let def = Settings::default();
         assert_eq!(s.style, def.style);
+        assert_eq!(s.mode, def.mode);
+        assert_eq!(s.language, "en");
         assert_eq!(s.font, def.font);
         assert_eq!(s.font_size, def.font_size);
         assert_eq!(s.opacity, def.opacity);

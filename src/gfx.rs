@@ -33,6 +33,7 @@ use windows_sys::Win32::Graphics::GdiPlus::{
     WrapModeTileFlipXY,
 };
 
+use crate::lang::Lang;
 use crate::util::wide_str;
 
 // PixelFormat32bppPARGB = 11 | (32 << 8) | Alpha(0x40000) | PAlpha(0x80000) | GDI(0x20000)
@@ -323,6 +324,31 @@ fn family_exists(family: &str) -> bool {
         true
     } else {
         false
+    }
+}
+
+/// Familia de interfaz preferida según el idioma (zh/ja/hi con sus fuentes nativas, respaldo a Segoe UI).
+pub fn ui_font_family(lang: Lang) -> &'static str {
+    let preferred = match lang {
+        Lang::Zh => "Microsoft YaHei UI",
+        Lang::Ja => "Yu Gothic UI",
+        Lang::Hi => "Nirmala UI",
+        _ => "Segoe UI",
+    };
+    if preferred != "Segoe UI" && family_exists(preferred) {
+        preferred
+    } else {
+        "Segoe UI"
+    }
+}
+
+/// Muestra representativa para medir altura de línea según la escritura del idioma activo.
+pub fn line_sample(lang: Lang) -> &'static str {
+    match lang {
+        Lang::Zh => "Ag中",
+        Lang::Ja => "Ag日",
+        Lang::Hi => "Agहि",
+        _ => "Ag",
     }
 }
 
@@ -1454,6 +1480,72 @@ mod tests {
             }
             let lit = bmp.pixels().iter().filter(|&&p| (p >> 24) > 0).count();
             assert!(lit > 25 && lit < 180, "logo {:?} pintó {} píxeles", logo, lit);
+        }
+    }
+
+    #[test]
+    fn ui_font_and_fallback_render_all_scripts_and_wrap_cjk() {
+        let _token = Token::start().unwrap();
+        // Cada nombre nativo debe pintar píxeles reales tanto en su fuente de interfaz como en Segoe UI y Consolas.
+        for info in &crate::lang::LANGUAGES {
+            let fam = ui_font_family(info.lang);
+            for family in [fam, "Segoe UI", "Consolas"] {
+                let font = Font::new(family, 13.0, Weight::Regular);
+                let mut bmp = Bitmap::new(220, 32);
+                {
+                    let mut c = bmp.canvas();
+                    c.clear(Color::TRANSPARENT);
+                    c.text(
+                        info.native,
+                        &font,
+                        Color::WHITE,
+                        Rect::new(0.0, 0.0, 220.0, 32.0),
+                        Align::Near,
+                        Align::Center,
+                    );
+                }
+                let lit = bmp.pixels().iter().filter(|&&p| (p >> 24) > 0).count();
+                assert!(
+                    lit > 20,
+                    "sin glifos para {:?} con familia {:?}",
+                    info.native,
+                    family
+                );
+            }
+        }
+
+        // Chino y japonés sin espacios deben partirse en varias líneas al medir con ancho fijo.
+        let mut scratch = Bitmap::new(1, 1);
+        let c = scratch.canvas();
+        for (lang, sample) in [
+            (
+                Lang::Zh,
+                "这是中文自动换行测试没有任何空格用来检查在较窄区域里是否能够正确断行而不超出边界",
+            ),
+            (
+                Lang::Ja,
+                "これはスペースなしの日本語折り返しテストです狭い幅の中で正しく改行されるか確認します",
+            ),
+        ] {
+            let font = Font::new(ui_font_family(lang), 13.0, Weight::Regular);
+            let (one_w, one_h) = c.measure(sample, &font);
+            let max_w = 160.0;
+            assert!(one_w > max_w * 2.0);
+            let (wrap_w, wrap_h) = c.measure_wrapped(sample, &font, max_w);
+            assert!(
+                wrap_w <= max_w + 1.0,
+                "{:?}: ancho envuelto {} supera {}",
+                lang,
+                wrap_w,
+                max_w
+            );
+            assert!(
+                wrap_h >= one_h * 2.0,
+                "{:?}: alto envuelto {} no muestra salto de línea (una línea = {})",
+                lang,
+                wrap_h,
+                one_h
+            );
         }
     }
 }

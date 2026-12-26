@@ -13,8 +13,10 @@ use windows_sys::Win32::System::Registry::{
 };
 
 use crate::hotkeys::{self, Hotkey};
+use crate::lang;
 use crate::place::{SavedPos, MAX_SAVED};
-use crate::util::{format_iso_utc, now_ms, wide_str, write_atomic};
+use crate::tr;
+use crate::util::{self, format_iso_utc, now_ms, wide_str, write_atomic};
 
 pub struct Paths {
     pub conf: PathBuf,
@@ -81,7 +83,7 @@ pub const THEMES: [(&str, [&str; 7]); 7] = [
     ),
     (
         "Turquesa claro",
-        ["#FFFFFF", "#212121", "#00686F", "#00686F", "#036642", "#DFA00A", "#AB1A1A"],
+        ["#FFFFFF", "#212121", "#00686F", "#00686F", "#036642", "#9A6700", "#AB1A1A"],
     ),
     (
         "Oscuro",
@@ -105,8 +107,25 @@ pub const THEMES: [(&str, [&str; 7]); 7] = [
     ),
 ];
 
+pub fn is_valid_mode(mode: &str) -> bool {
+    matches!(mode, "auto" | "claro" | "oscuro")
+}
+
 pub fn theme_colors(name: &str) -> Option<[&'static str; 7]> {
     THEMES.iter().find(|(n, _)| *n == name).map(|(_, c)| *c)
+}
+
+/// Nombre visible del tema; el identificador guardado sigue siendo siempre el nombre en español.
+pub fn theme_label(id: &str) -> &str {
+    match id {
+        "Turquesa" => lang::t("Turquesa", "Teal"),
+        "Turquesa claro" => lang::t("Turquesa claro", "Light teal"),
+        "Oscuro" => lang::t("Oscuro", "Dark"),
+        "Claro" => lang::t("Claro", "Light"),
+        "Solarizado" => lang::t("Solarizado", "Solarized"),
+        "Alto contraste" => lang::t("Alto contraste", "High contrast"),
+        other => other,
+    }
 }
 
 pub fn is_hex(s: &str) -> bool {
@@ -117,6 +136,8 @@ pub fn is_hex(s: &str) -> bool {
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub style: String,
+    pub mode: String,
+    pub language: String,
     pub theme: Option<String>,
     pub font: String,
     pub font_size: f32,
@@ -141,6 +162,8 @@ impl Default for Settings {
     fn default() -> Self {
         let mut s = Self {
             style: "moderno".to_string(),
+            mode: "auto".to_string(),
+            language: "auto".to_string(),
             theme: Some("Turquesa".to_string()),
             font: "Consolas".to_string(),
             font_size: 9.0,
@@ -171,6 +194,15 @@ impl Settings {
         self.taskbar && !self.keep_floating
     }
 
+    /// Resuelve `mode` a oscuro/claro (`auto` sigue el modo de aplicaciones de Windows).
+    pub fn is_dark(&self) -> bool {
+        match self.mode.as_str() {
+            "oscuro" => true,
+            "claro" => false,
+            _ => util::app_is_dark(),
+        }
+    }
+
     pub fn set_theme(&mut self, name: &str) {
         if let Some(cols) = theme_colors(name) {
             self.theme = Some(name.to_string());
@@ -178,6 +210,12 @@ impl Settings {
                 self.colors.insert((*k).to_string(), (*v).to_string());
             }
         }
+    }
+
+    /// Cambia el modo de Ajustes sin tocar el tema ni los colores del widget.
+    pub fn set_mode(&mut self, mode: &str) {
+        let m = if is_valid_mode(mode) { mode } else { "auto" };
+        self.mode = m.to_string();
     }
 
     /// Un color suelto deja el tema como personalizado (None), igual que en C#.
@@ -204,6 +242,19 @@ impl Settings {
                 s.style = st.to_string();
             }
         }
+        if let Some(l) = obj.get("language").and_then(|v| v.as_str()) {
+            if lang::is_valid_setting(l) {
+                s.language = l.to_string();
+            }
+        }
+        s.mode = match obj.get("mode") {
+            Some(v) => v
+                .as_str()
+                .filter(|m| is_valid_mode(m))
+                .unwrap_or("auto")
+                .to_string(),
+            None => "oscuro".to_string(),
+        };
         if let Some(th) = obj.get("theme").and_then(|v| v.as_str()) {
             if theme_colors(th).is_some() {
                 s.set_theme(th);
@@ -334,6 +385,8 @@ impl Settings {
     pub fn save(&self, file: &Path) -> io::Result<()> {
         let mut m = Map::new();
         m.insert("style".to_string(), Value::String(self.style.clone()));
+        m.insert("mode".to_string(), Value::String(self.mode.clone()));
+        m.insert("language".to_string(), Value::String(self.language.clone()));
         m.insert(
             "theme".to_string(),
             match &self.theme {
@@ -447,26 +500,32 @@ pub struct Consent {
 
 impl Consent {
     pub fn notice_usage(paths: &Paths) -> String {
-        format!(
+        tr!(
             "Leer el uso de tokens de Claude Code en este equipo ({}). Solo se usan contadores de tokens y fechas: el contenido de tus conversaciones se descarta sin mostrarse ni guardarse, y nada se envía a internet.",
+            "Read Claude Code token usage on this PC ({}). Only token counts and timestamps are used: conversation content is discarded without being shown or saved, and nothing is sent to the internet.",
             paths.claude_dir.join("projects").display()
         )
     }
 
     pub fn notice_account() -> &'static str {
-        "Mostrar tu cuenta de Claude (email, nombre y organización) de la sesión de Claude Code de este equipo. Solo se usan esos campos."
+        lang::t(
+            "Mostrar tu cuenta de Claude (email, nombre y organización) de la sesión de Claude Code de este equipo. Solo se usan esos campos.",
+            "Show your Claude account (email, name, and organization) from the Claude Code session on this PC. Only those fields are used.",
+        )
     }
 
     pub fn notice_plan(paths: &Paths) -> String {
-        format!(
+        tr!(
             "Mostrar los límites reales de tu plan (5 horas y semanal) de la cuenta conectada en Claude Code. Para eso se lee el token de sesión de {} y se consulta api.anthropic.com, igual que /usage. El token solo se usa en memoria para esa consulta: nunca se guarda, se muestra ni se envía a otro sitio. Es un servicio interno de Claude Code y podría dejar de responder sin aviso.",
+            "Show your real plan limits (5-hour and weekly) for the account signed into Claude Code. This reads the session token from {} and queries api.anthropic.com, just like /usage. The token is only used in memory for that request: it is never saved, shown, or sent elsewhere. This is an internal Claude Code endpoint and could stop responding without notice.",
             paths.claude_dir.join(".credentials.json").display()
         )
     }
 
     pub fn notice_gemini(paths: &Paths) -> String {
-        format!(
+        tr!(
             "Mostrar el uso de Gemini en Antigravity: se ejecuta `agy usage --json` para leer los límites de 5 horas y semanal, y se leen los contadores de tokens y fechas de las bases locales de Antigravity ({}). El widget no lee tus credenciales de Google ni el contenido de tus conversaciones.",
+            "Show Gemini usage in Antigravity: runs `agy usage --json` to read 5-hour and weekly limits, and reads token counts and timestamps from local Antigravity databases ({}). The widget never reads your Google credentials or conversation content.",
             paths.gemini_root.display()
         )
     }
@@ -710,6 +769,7 @@ mod tests {
             None,
             Hotkey::parse("Ctrl+Mayús+Q"),
             Hotkey::parse("Alt+Num 5"),
+            Hotkey::parse("Ctrl+Mayús+P"),
         ];
         s.save(&file).unwrap();
         let loaded = Settings::load(&file);
@@ -727,7 +787,7 @@ mod tests {
         let hk_partial = Settings::load(&file);
         assert_eq!(
             hk_partial.hotkeys,
-            [None, None, Hotkey::parse("Mayús+F9"), None]
+            [None, None, Hotkey::parse("Mayús+F9"), None, None]
         );
 
         // Un nivel inválido mantiene su defecto sin descartar el otro.
@@ -813,5 +873,206 @@ mod tests {
         assert_eq!(filtered.positions.len(), MAX_SAVED);
         assert_eq!(filtered.positions[0].monitor, "M1");
         assert_eq!(filtered.positions[MAX_SAVED - 1].monitor, "M4");
+    }
+
+    #[test]
+    fn language_round_trip_and_invalid_fallback() {
+        let file = std::env::temp_dir().join("aqb-lang-test-settings.json");
+        let mut s = Settings::default();
+        assert_eq!(s.language, "auto");
+
+        for val in std::iter::once("auto").chain(lang::LANGUAGES.iter().map(|l| l.code)) {
+            s.language = val.to_string();
+            s.save(&file).unwrap();
+            assert_eq!(Settings::load(&file).language, val);
+        }
+
+        for bad in [
+            r#"{"language": "it"}"#,
+            r#"{"language": ""}"#,
+            r#"{"language": "ES"}"#,
+            r#"{"language": 42}"#,
+            r#"{"language": null}"#,
+        ] {
+            fs::write(&file, bad).unwrap();
+            assert_eq!(Settings::load(&file).language, "auto");
+        }
+        let _ = fs::remove_file(&file);
+    }
+
+    #[test]
+    fn legacy_four_hotkeys_leave_pin_empty_and_pin_round_trips() {
+        let file = std::env::temp_dir().join("aqb-pin-hotkey-test-settings.json");
+
+        // Archivo previo con cuatro atajos: el quinto ("pin") carga como None.
+        fs::write(
+            &file,
+            r#"{"hotkeys": {"toggle": "Ctrl+Mayús+Q", "refresh": "Alt+R", "settings": "Mayús+F9", "taskbar": "Alt+Num 5"}}"#,
+        )
+        .unwrap();
+        let legacy = Settings::load(&file);
+        assert_eq!(
+            legacy.hotkeys,
+            [
+                Hotkey::parse("Ctrl+Mayús+Q"),
+                Hotkey::parse("Alt+R"),
+                Hotkey::parse("Mayús+F9"),
+                Hotkey::parse("Alt+Num 5"),
+                None,
+            ]
+        );
+
+        // "pin" sobrevive al guardado y recarga.
+        let mut s = legacy;
+        s.hotkeys[4] = Hotkey::parse("Alt+P");
+        s.save(&file).unwrap();
+        let raw = fs::read_to_string(&file).unwrap();
+        assert!(raw.contains(r#""pin":"Alt+P""#));
+        let reloaded = Settings::load(&file);
+        assert_eq!(reloaded.hotkeys, s.hotkeys);
+        let _ = fs::remove_file(&file);
+    }
+
+    #[test]
+    fn set_mode_and_set_theme_are_independent() {
+        // set_mode no toca tema ni colores para ningún tema predefinido.
+        for &(id, _) in &THEMES {
+            let mut s = Settings::default();
+            s.set_theme(id);
+            let orig_theme = s.theme.clone();
+            let orig_colors = s.colors.clone();
+            for mode in ["auto", "claro", "oscuro"] {
+                s.set_mode(mode);
+                assert_eq!(s.mode, mode);
+                assert_eq!(s.theme, orig_theme);
+                assert_eq!(s.colors, orig_colors);
+            }
+            s.set_mode("invalido");
+            assert_eq!(s.mode, "auto");
+            assert_eq!(s.theme, orig_theme);
+            assert_eq!(s.colors, orig_colors);
+        }
+
+        // set_mode no toca tema ni colores con tema personalizado.
+        let mut custom = Settings::default();
+        custom.set_color("bg", "#102030");
+        custom.set_color("bar", "#405060");
+        let orig_colors = custom.colors.clone();
+        for mode in ["claro", "oscuro", "auto"] {
+            custom.set_mode(mode);
+            assert_eq!(custom.mode, mode);
+            assert_eq!(custom.theme, None);
+            assert_eq!(custom.colors, orig_colors);
+        }
+
+        // set_theme conserva el modo elegido.
+        for mode in ["auto", "claro", "oscuro"] {
+            let mut s = Settings::default();
+            s.set_mode(mode);
+            for &(id, cols) in &THEMES {
+                s.set_theme(id);
+                assert_eq!(s.mode, mode);
+                assert_eq!(s.theme.as_deref(), Some(id));
+                assert_eq!(s.colors.get("bg").map(String::as_str), Some(cols[0]));
+            }
+        }
+    }
+
+    #[test]
+    fn load_mode_and_themes_round_trip_and_preserve_edited_colors() {
+        let file = std::env::temp_dir().join("aqb-mode-decoupled-test.json");
+        let missing = std::env::temp_dir().join("aqb-mode-decoupled-missing-99999.json");
+        let _ = fs::remove_file(&missing);
+
+        // Sin archivo -> modo auto por defecto.
+        let def = Settings::load(&missing);
+        assert_eq!(def.mode, "auto");
+        assert_eq!(def.theme.as_deref(), Some("Turquesa"));
+
+        // Archivo sin clave `mode` -> conserva tema y colores y da modo oscuro.
+        fs::write(
+            &file,
+            r##"{"theme": "Claro", "bg": "#F6F8FA", "fg": "#1F2328"}"##,
+        )
+        .unwrap();
+        let no_mode = Settings::load(&file);
+        assert_eq!(no_mode.mode, "oscuro");
+        assert_eq!(no_mode.theme.as_deref(), Some("Claro"));
+        assert_eq!(no_mode.colors.get("bg").map(String::as_str), Some("#F6F8FA"));
+        assert_eq!(no_mode.colors.get("fg").map(String::as_str), Some("#1F2328"));
+
+        // Archivo con `mode` inválido -> auto, conservando tema y colores.
+        for bad in [
+            r#"{"mode": "noche", "theme": "Nord"}"#,
+            r#"{"mode": "", "theme": "Nord"}"#,
+            r#"{"mode": 123, "theme": "Nord"}"#,
+            r#"{"mode": null, "theme": "Nord"}"#,
+        ] {
+            fs::write(&file, bad).unwrap();
+            let s = Settings::load(&file);
+            assert_eq!(s.mode, "auto");
+            assert_eq!(s.theme.as_deref(), Some("Nord"));
+            assert_eq!(s.colors.get("bg").map(String::as_str), Some("#2E3440"));
+        }
+
+        // Guardar y recargar es estable para cada tema con cada modo.
+        for &(id, _) in &THEMES {
+            for mode in ["auto", "claro", "oscuro"] {
+                let mut s = Settings::default();
+                s.set_theme(id);
+                s.set_mode(mode);
+                s.save(&file).unwrap();
+                let loaded = Settings::load(&file);
+                assert_eq!(loaded.mode, mode, "tema={id}");
+                assert_eq!(loaded.theme.as_deref(), Some(id), "mode={mode}");
+                assert_eq!(loaded.colors, s.colors, "tema={id} mode={mode}");
+            }
+        }
+
+        // Colores editados en el archivo se conservan (con tema o personalizados).
+        fs::write(
+            &file,
+            r##"{"mode": "claro", "theme": "Nord", "bg": "#112233", "bar": "#445566"}"##,
+        )
+        .unwrap();
+        let edited = Settings::load(&file);
+        assert_eq!(edited.mode, "claro");
+        assert_eq!(edited.theme.as_deref(), Some("Nord"));
+        assert_eq!(edited.colors.get("bg").map(String::as_str), Some("#112233"));
+        assert_eq!(edited.colors.get("bar").map(String::as_str), Some("#445566"));
+        assert_eq!(edited.colors.get("fg").map(String::as_str), Some("#ECEFF4"));
+
+        fs::write(
+            &file,
+            r##"{"theme": null, "bg": "#112233", "fg": "#EEEEEE", "bar": "#445566"}"##,
+        )
+        .unwrap();
+        let custom = Settings::load(&file);
+        assert_eq!(custom.mode, "oscuro");
+        assert_eq!(custom.theme, None);
+        assert_eq!(custom.colors.get("bg").map(String::as_str), Some("#112233"));
+        assert_eq!(custom.colors.get("fg").map(String::as_str), Some("#EEEEEE"));
+        assert_eq!(custom.colors.get("bar").map(String::as_str), Some("#445566"));
+
+        let _ = fs::remove_file(&file);
+    }
+
+    #[test]
+    fn all_themes_meet_contrast_thresholds() {
+        use crate::gfx::Color;
+        for &(id, cols) in &THEMES {
+            let bg = Color::from_hex(cols[0]).unwrap();
+            for (i, &key) in COLOR_KEYS.iter().enumerate().skip(1) {
+                let c = Color::from_hex(cols[i]).unwrap();
+                let min = if key == "fg" { 4.5 } else { 3.0 };
+                let ratio = util::contrast_ratio(c, bg);
+                assert!(
+                    ratio >= min,
+                    "tema {id} {key} ({}) sobre bg ({}): {ratio:.2} < {min}",
+                    cols[i],
+                    cols[0]
+                );
+            }
+        }
     }
 }
