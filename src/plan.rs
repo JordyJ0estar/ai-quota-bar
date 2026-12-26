@@ -422,6 +422,10 @@ impl Plan {
         self.last_err_kind
     }
 
+    pub fn fetched_at(&self) -> i64 {
+        self.fetched_at
+    }
+
     /// Verdadero solo cuando la última consulta confirmó una sesión válida (sin error ni 429).
     pub fn has_valid_session(&self) -> bool {
         self.fetched_at > 0

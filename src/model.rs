@@ -12,7 +12,8 @@ use crate::gemini::{Gemini, GeminiBucket};
 use crate::lang;
 use crate::plan::{NeedsSession, Plan, PlanWindow};
 use crate::tr;
-use crate::util::{fmt_tokens, now_ms, parse_iso_ms, sum_tokens, LocalTz, Rec};
+use crate::usage::{self, Usage};
+use crate::util::{fmt_tokens, new_tokens, now_ms, parse_iso_ms, LocalTz, Rec};
 
 const FIVE_H_MS: i64 = 5 * 3_600_000;
 const SEVEN_D_MS: i64 = 7 * 86_400_000;
@@ -97,6 +98,7 @@ pub struct Quota {
     pub pct: f64,
     pub reset_at: Option<i64>, // ms UTC
     pub at: String,            // clock_at(...) o vacío si reset_at es None
+    pub sampled_at: i64,       // ms UTC en que se consultó el porcentaje
 }
 
 #[derive(Clone, Debug)]
@@ -111,6 +113,7 @@ pub struct View {
     pub tray: String,
     pub strip: Vec<Strip>,
     pub quotas: Vec<Quota>,
+    pub usage: Option<Usage>,
 }
 
 impl View {
@@ -247,7 +250,17 @@ fn sum_in_range(recs: &[Rec], from: i64, to: i64) -> i64 {
     if start >= end {
         return 0;
     }
-    recs[start..end].iter().map(|r| sum_tokens(&r.u)).sum()
+    recs[start..end].iter().map(|r| new_tokens(&r.u)).sum()
+}
+
+fn today_new_tokens(recs: &[Rec], today_key: &str, tz: &LocalTz) -> i64 {
+    let mut sum = 0i64;
+    for r in recs {
+        if tz.utc_ms_to_local(r.t).day_key() == today_key {
+            sum = sum.saturating_add(new_tokens(&r.u));
+        }
+    }
+    sum
 }
 
 pub(crate) fn fmt_pct(pct: Option<f64>) -> String {
@@ -355,9 +368,9 @@ fn build_local_rows(
     let mut out = Vec::with_capacity(3);
     for (label, map, cur_key) in periods {
         let cur = map.get(cur_key).copied().unwrap_or([0; 4]);
-        let cur_total = sum_tokens(&cur);
+        let cur_total = new_tokens(&cur);
         let avg = avg_closed(map, cur_key);
-        let avg_total = avg.map(|a| a[0] + a[1] + a[2] + a[3]);
+        let avg_total = avg.map(|a| a[0] + a[1] + a[2]);
         let (pct_str, level) = match avg_total {
             Some(at) if at > 0.0 => {
                 let p = (100.0 * cur_total as f64 / at).round();
@@ -586,6 +599,7 @@ fn push_quota(
     name: &'static str,
     pct: Option<f64>,
     reset: Result<Option<i64>, ()>,
+    sampled_at: i64,
     now: i64,
     tz: &LocalTz,
 ) {
@@ -605,6 +619,7 @@ fn push_quota(
         pct,
         reset_at,
         at,
+        sampled_at,
     });
 }
 
@@ -624,8 +639,15 @@ fn build_from_state(
     let today_key = local_now.day_key();
     let week_key = local_now.week_key();
 
-    // Sin Claude visible no se leen sus registros locales.
-    let recs = if show.claude { claude.load_records() } else { Vec::new() };
+    claude.set_names(consent.names);
+    gemini.set_names(consent.names);
+
+    // Sin Claude visible o sin permiso no se leen sus registros locales.
+    let recs = if show.claude && consent.usage {
+        claude.load_records()
+    } else {
+        Vec::new()
+    };
     let sid = recs
         .last()
         .and_then(|r| r.s.as_deref())
@@ -646,7 +668,7 @@ fn build_from_state(
     } else {
         Vec::new()
     };
-    let claude_today_total = days.get(&today_key).map(sum_tokens).unwrap_or(0);
+    let claude_today_total = days.get(&today_key).map(new_tokens).unwrap_or(0);
 
     // Contexto de la última respuesta útil de la sesión actual (input + caché > 0).
     let context = session_context(&recs, sid)
@@ -726,7 +748,16 @@ fn build_from_state(
                                 Some(s) => parse_iso_ms(s).map(Some).ok_or(()),
                                 None => Ok(None),
                             };
-                            push_quota(&mut quotas, id, name, w.utilization, reset, now, &tz);
+                            push_quota(
+                                &mut quotas,
+                                id,
+                                name,
+                                w.utilization,
+                                reset,
+                                plan.fetched_at(),
+                                now,
+                                &tz,
+                            );
                         }
                     }
                 }
@@ -797,15 +828,14 @@ fn build_from_state(
         });
         strip.push(empty_gemini_strip());
     }
+    let gemini_recs = if show.gemini && consent.gemini {
+        gemini.load_tokens(false, now)
+    } else {
+        None
+    };
     if show.gemini && consent.gemini {
-        let gemini_recs = gemini.load_tokens(false, now);
         let gemini_today = gemini_recs.as_ref().map(|list| {
-            let mut sum = 0i64;
-            for r in list {
-                if tz.utc_ms_to_local(r.t).day_key() == today_key {
-                    sum += sum_tokens(&r.u);
-                }
-            }
+            let sum = today_new_tokens(list, &today_key, &tz);
             tr!("hoy {}", "today {}", fmt_tokens(sum as f64))
         });
 
@@ -878,6 +908,7 @@ fn build_from_state(
                                 name,
                                 Some(b.used_pct),
                                 Ok(b.reset_at),
+                                gemini.fetched_at(),
                                 now,
                                 &tz,
                             );
@@ -971,6 +1002,24 @@ fn build_from_state(
         ("Gemini –".to_string(), String::new(), Level::None, "Gemini –".to_string())
     };
 
+    let claude_usage_recs = if show.claude && consent.usage {
+        recs.as_slice()
+    } else {
+        &[]
+    };
+    let gemini_usage_recs = if show.gemini && consent.gemini {
+        gemini_recs.as_deref().unwrap_or(&[])
+    } else {
+        &[]
+    };
+    let usage = Some(usage::build(
+        claude_usage_recs,
+        gemini_usage_recs,
+        consent.names,
+        now,
+        &tz,
+    ));
+
     View {
         providers,
         local: local_rows,
@@ -982,6 +1031,7 @@ fn build_from_state(
         tray,
         strip,
         quotas,
+        usage,
     }
 }
 
@@ -1080,6 +1130,7 @@ mod tests {
             tray: String::new(),
             strip: vec![s("Claude"), s("Gemini")],
             quotas: Vec::new(),
+            usage: None,
         };
         assert!(v.keep(Show { claude: false, gemini: true }));
         assert_eq!(v.mini, "Gemini 7%");
@@ -1120,9 +1171,9 @@ mod tests {
     fn chained_five_hour_window() {
         let t0 = 1_700_000_000_000i64;
         let recs = vec![
-            Rec { t: t0 + 1_000_000, s: None, k: None, u: [10, 0, 0, 0] },
+            Rec { t: t0 + 1_000_000, s: None, k: None, u: [10, 0, 0, 0], p: None, m: None, h: 0 },
             // Segunda ventana empieza 1 h después del fin de la primera (t0 + 1_000_000 + 5h + 1h)
-            Rec { t: t0 + 1_000_000 + FIVE_H_MS + 3_600_000, s: None, k: None, u: [20, 0, 0, 0] },
+            Rec { t: t0 + 1_000_000 + FIVE_H_MS + 3_600_000, s: None, k: None, u: [20, 0, 0, 0], p: None, m: None, h: 0 },
         ];
         // Ahora estamos 2 h dentro de la segunda ventana
         let now = recs[1].t + 2 * 3_600_000;
@@ -1141,8 +1192,8 @@ mod tests {
     #[test]
     fn sum_in_range_inverted_bounds_returns_zero() {
         let recs = vec![
-            Rec { t: 100, s: None, k: None, u: [10, 5, 0, 0] },
-            Rec { t: 200, s: None, k: None, u: [20, 0, 0, 0] },
+            Rec { t: 100, s: None, k: None, u: [10, 5, 0, 0], p: None, m: None, h: 0 },
+            Rec { t: 200, s: None, k: None, u: [20, 0, 0, 0], p: None, m: None, h: 0 },
         ];
         assert_eq!(sum_in_range(&recs, 250, 150), 0);
         assert_eq!(sum_in_range(&recs, 100, 200), 35);
@@ -1161,6 +1212,9 @@ mod tests {
             s: None,
             k: None,
             u: [500, 100, 0, 0],
+            p: None,
+            m: None,
+            h: 0,
         }];
         let now = recs[0].t + 3 * 3_600_000 + 40 * 60_000;
         let row = build_claude_row("5 horas", "5h", &win, FIVE_H_MS, false, &recs, now, &tz)
@@ -1250,17 +1304,17 @@ mod tests {
     #[test]
     fn session_context_skips_synthetic_zero_replies() {
         let recs = vec![
-            Rec { t: 1, s: Some("s1".into()), k: None, u: [5_000, 100, 0, 0] },
-            Rec { t: 2, s: Some("s2".into()), k: None, u: [1_000, 200, 500, 48_500] },
-            Rec { t: 3, s: Some("s2".into()), k: None, u: [0, 0, 0, 0] },
+            Rec { t: 1, s: Some("s1".into()), k: None, u: [5_000, 100, 0, 0], p: None, m: None, h: 0 },
+            Rec { t: 2, s: Some("s2".into()), k: None, u: [1_000, 200, 500, 48_500], p: None, m: None, h: 0 },
+            Rec { t: 3, s: Some("s2".into()), k: None, u: [0, 0, 0, 0], p: None, m: None, h: 0 },
         ];
         assert_eq!(session_context(&recs, "s2"), Some(50_000));
 
         // Sesión donde todas las respuestas son sintéticas en 0: no cae a otra sesión ni muestra "Contexto 0".
         let zero_only = vec![
-            Rec { t: 1, s: Some("s1".into()), k: None, u: [5_000, 100, 0, 0] },
-            Rec { t: 2, s: Some("s3".into()), k: None, u: [0, 50, 0, 0] },
-            Rec { t: 3, s: Some("s3".into()), k: None, u: [0, 0, 0, 0] },
+            Rec { t: 1, s: Some("s1".into()), k: None, u: [5_000, 100, 0, 0], p: None, m: None, h: 0 },
+            Rec { t: 2, s: Some("s3".into()), k: None, u: [0, 50, 0, 0], p: None, m: None, h: 0 },
+            Rec { t: 3, s: Some("s3".into()), k: None, u: [0, 0, 0, 0], p: None, m: None, h: 0 },
         ];
         assert_eq!(session_context(&zero_only, "s3"), None);
     }
@@ -1284,25 +1338,75 @@ mod tests {
     fn push_quota_drops_invalid_or_finished_windows() {
         let tz = LocalTz::current();
         let now = 1_700_000_000_000i64;
+        let sampled = now - 30_000;
         let mut out = Vec::new();
 
         // Falta porcentaje o no es finito.
-        push_quota(&mut out, "claude-5h", "Claude · 5 horas", None, Ok(Some(now + 60_000)), now, &tz);
-        push_quota(&mut out, "claude-5h", "Claude · 5 horas", Some(f64::NAN), Ok(Some(now + 60_000)), now, &tz);
-        push_quota(&mut out, "claude-5h", "Claude · 5 horas", Some(f64::INFINITY), Ok(Some(now + 60_000)), now, &tz);
+        push_quota(&mut out, "claude-5h", "Claude · 5 horas", None, Ok(Some(now + 60_000)), sampled, now, &tz);
+        push_quota(&mut out, "claude-5h", "Claude · 5 horas", Some(f64::NAN), Ok(Some(now + 60_000)), sampled, now, &tz);
+        push_quota(&mut out, "claude-5h", "Claude · 5 horas", Some(f64::INFINITY), Ok(Some(now + 60_000)), sampled, now, &tz);
         // resets_at presente pero inválido.
-        push_quota(&mut out, "claude-5h", "Claude · 5 horas", Some(85.0), Err(()), now, &tz);
+        push_quota(&mut out, "claude-5h", "Claude · 5 horas", Some(85.0), Err(()), sampled, now, &tz);
         // Ventana ya vencida (r <= now).
-        push_quota(&mut out, "claude-5h", "Claude · 5 horas", Some(85.0), Ok(Some(now)), now, &tz);
-        push_quota(&mut out, "claude-5h", "Claude · 5 horas", Some(85.0), Ok(Some(now - 1)), now, &tz);
+        push_quota(&mut out, "claude-5h", "Claude · 5 horas", Some(85.0), Ok(Some(now)), sampled, now, &tz);
+        push_quota(&mut out, "claude-5h", "Claude · 5 horas", Some(85.0), Ok(Some(now - 1)), sampled, now, &tz);
         assert!(out.is_empty());
 
         // Ventana futura y ventana sin reset_at sí entran.
-        push_quota(&mut out, "claude-5h", "Claude · 5 horas", Some(82.0), Ok(Some(now + 3_600_000)), now, &tz);
-        push_quota(&mut out, "gemini-5h", "Gemini · 5 horas", Some(0.0), Ok(None), now, &tz);
+        push_quota(&mut out, "claude-5h", "Claude · 5 horas", Some(82.0), Ok(Some(now + 3_600_000)), sampled, now, &tz);
+        push_quota(&mut out, "gemini-5h", "Gemini · 5 horas", Some(0.0), Ok(None), sampled, now, &tz);
         assert_eq!(out.len(), 2);
         assert!(!out[0].at.is_empty());
+        assert_eq!(out[0].sampled_at, sampled);
         assert!(out[1].at.is_empty());
+        assert_eq!(out[1].sampled_at, sampled);
+    }
+
+    #[test]
+    fn new_tokens_ignore_cache_read_in_today_local_and_left() {
+        let tz = LocalTz::current();
+        let now = parse_iso_ms("2026-12-26T15:00:00Z").unwrap();
+        let today_key = tz.utc_ms_to_local(now).day_key();
+
+        // "hoy" y "quedan ~X" excluyen cache_read.
+        let recs = vec![Rec {
+            t: now - 600_000,
+            s: Some("s1".into()),
+            k: None,
+            u: [600, 300, 100, 99_000],
+            p: None,
+            m: None,
+            h: 0,
+        }];
+        assert_eq!(today_new_tokens(&recs, &today_key, &tz), 1_000);
+        assert_eq!(sum_in_range(&recs, now - FIVE_H_MS, now), 1_000);
+
+        let win = PlanWindow {
+            utilization: Some(50.0),
+            resets_at: Some(crate::util::format_iso_utc(now + 3_600_000)),
+        };
+        let row = build_claude_row("5 horas", "5h", &win, FIVE_H_MS, false, &recs, now, &tz)
+            .unwrap();
+        assert_eq!(row.left, "quedan ~1K");
+        assert!(row.hint.contains("1K"));
+
+        let g_bucket = GeminiBucket {
+            used_pct: 50.0,
+            reset_at: Some(now + 3_600_000),
+        };
+        let g_row = build_gemini_row("5 horas", "5h", &g_bucket, FIVE_H_MS, Some(&recs), now, &tz);
+        assert_eq!(g_row.left, "quedan ~1K");
+
+        // Tabla clásica: total, promedio y porcentaje sobre la misma base sin cache_read.
+        let mut days = HashMap::new();
+        days.insert("2026-12-20".to_string(), [100, 50, 50, 50_000]);
+        days.insert("2026-12-21".to_string(), [100, 50, 50, 80_000]);
+        days.insert("2026-12-22".to_string(), [100, 50, 50, 20_000]);
+        days.insert("2026-12-26".to_string(), [200, 100, 100, 900_000]);
+        let rows = build_local_rows(&HashMap::new(), &days, &HashMap::new(), "", "2026-12-26", "");
+        assert_eq!(rows[1].total, "400");
+        assert_eq!(rows[1].avg, "200");
+        assert_eq!(rows[1].pct, "200%");
     }
 
     // Datos reales de este equipo (red y agy incluidos): cargo test --release vista_real -- --ignored --nocapture

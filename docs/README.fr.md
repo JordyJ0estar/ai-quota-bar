@@ -13,7 +13,8 @@ Widget Windows qui affiche ce qu'il vous reste de vos limites Claude et Gemini (
 - **Bandeau dans la barre des tâches :** une ligne par IA, avec le temps restant avant la réinitialisation de 5 heures et le pourcentage utilisé des limites sur 5 heures et hebdomadaire. Sans autorisation pour les limites Claude, il affiche ses tokens du jour et de la semaine.
 - **Panneau sur un autre écran :** le widget flottant retient l'endroit où vous l'avez laissé, y compris l'écran. Si cet écran est débranché, il passe sur l'écran principal et retrouve sa place à la reconnexion. Dans Paramètres › Fenêtre, vous pouvez l'afficher en même temps que le bandeau.
 - **Carte au survol :** affiche en plus une estimation des tokens restants, l'heure de réinitialisation, les tokens du jour et le contexte de la dernière réponse. Un clic la garde ouverte.
-- **Alertes :** une notification Windows lorsqu'une limite dépasse 80 % puis 95 %, et une autre lorsque ce quota se renouvelle. Les seuils se règlent dans Paramètres › Alertes, où les alertes peuvent aussi être désactivées.
+- **Alertes :** une notification Windows lorsqu'une limite dépasse 80 % puis 95 %, et une autre lorsque ce quota se renouvelle. Les seuils se règlent dans Paramètres › Alertes, où les alertes peuvent aussi être désactivées. Une autre alerte, une fois par fenêtre de 5 heures, arrive si, à ce rythme, le quota serait épuisé avant son renouvellement, avec l'heure estimée.
+- **Utilisation :** dans Paramètres › Utilisation, les nouveaux tokens de chaque IA sur les 7 derniers jours, avec le cache relu à part. Si vous activez l'autorisation « Noms de projet et de modèle », aussi la répartition par projet et par modèle et un coût estimé aux tarifs de l'API : avec un abonnement, vous ne payez pas ce montant.
 - **Raccourcis clavier :** afficher ou masquer le widget, actualiser, ouvrir Paramètres, afficher dans la barre des tâches et épingler au-dessus des autres fenêtres, depuis n'importe quel programme. Ils sont vides par défaut et se définissent dans Paramètres › Raccourcis.
 - **Langues :** l'interface est disponible en 9 langues (espagnol, anglais, chinois simplifié, hindi, portugais, français, russe, allemand et japonais). Elle suit la langue de Windows et se modifie dans Paramètres › Apparence.
 - **Mode clair et sombre :** la fenêtre Paramètres suit le mode de Windows, ou vous le choisissez dans Paramètres › Apparence. Le widget et son menu utilisent le thème choisi, quel que soit le mode.
@@ -73,6 +74,7 @@ Chaque source s'active avec une autorisation, demandée au lancement et modifiab
 | Limites Claude | `api.anthropic.com`, avec la session Claude Code. Le jeton est utilisé en mémoire et n'est pas enregistré. |
 | Limites Gemini | `agy usage`, depuis la CLI d'Antigravity. |
 | Tokens Gemini | Bases locales d'Antigravity. Seuls les compteurs et horodatages sont lus. |
+| Noms de projet et de modèle | Les mêmes journaux locaux de Claude Code et d'Antigravity. Désactivé jusqu'à ce que vous l'activiez. Seul le nom du dossier est conservé, pas le chemin, et il ne quitte pas votre PC. |
 | Nouvelle version | `api.github.com`, une fois par jour. N'envoie aucune de vos données ; GitHub voit votre adresse IP, comme tout site web. |
 
 La vérification de nouvelle version est la seule qui ne demande pas d'autorisation au lancement : elle est activée par défaut et se désactive dans Paramètres › Alertes.

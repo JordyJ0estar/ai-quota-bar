@@ -62,6 +62,7 @@ use crate::lang::{self, tx, Lang, Txt};
 use crate::menu::{self, MenuItem, MenuPalette, MenuSwatch, PopupAnchor};
 use crate::model::Level;
 use crate::tr;
+use crate::usage::{self, Usage};
 use crate::util::{self, wide_str};
 use crate::version;
 use crate::widget;
@@ -178,6 +179,7 @@ pub fn theme_dropdown_items(s: &Settings) -> Vec<MenuItem> {
 // Glifos de Segoe MDL2 Assets (idénticos a Ajustes.cs).
 const G_CHEVRON: &str = "\u{E70D}";
 const G_SEARCH: &str = "\u{E721}";
+const G_USO: &str = "\u{E9D9}";
 const G_APARIENCIA: &str = "\u{E771}";
 const G_COLORES: &str = "\u{E790}";
 const G_VENTANA: &str = "\u{E8A7}";
@@ -196,19 +198,29 @@ const BASE_W: f32 = 920.0;
 const BASE_H: f32 = 640.0;
 const SIDE_W: f32 = 220.0;
 
+const PAGE_USAGE: usize = 0;
+const PAGE_APPEARANCE: usize = 1;
+const PAGE_COLORS: usize = 2;
+const PAGE_WINDOW: usize = 3;
+const PAGE_ALERTS: usize = 4;
+const PAGE_HOTKEYS: usize = 5;
+const PAGE_PERMISSIONS: usize = 6;
+
 const COLOR_KEYS: [&str; 3] = ["fg", "bg", "bar"];
 const STYLE_VALUES: [&str; 2] = ["moderno", "clasico"];
 const MODE_VALUES: [&str; 3] = ["auto", "claro", "oscuro"];
-const NAV_ITEMS: [(Txt, &str, usize); 6] = [
-    (tx("Apariencia", "Appearance"), G_APARIENCIA, 0),
-    (tx("Colores", "Colors"), G_COLORES, 0),
-    (tx("Ventana", "Window"), G_VENTANA, 0),
-    (tx("Avisos", "Alerts"), G_AVISOS, 0),
-    (tx("Atajos", "Shortcuts"), G_ATAJOS, 0),
-    (tx("Permisos", "Permissions"), G_PERMISOS, 1),
+const NAV_ITEMS: [(Txt, &str, usize); 7] = [
+    (tx("Uso", "Usage"), G_USO, 0),
+    (tx("Apariencia", "Appearance"), G_APARIENCIA, 1),
+    (tx("Colores", "Colors"), G_COLORES, 1),
+    (tx("Ventana", "Window"), G_VENTANA, 1),
+    (tx("Avisos", "Alerts"), G_AVISOS, 1),
+    (tx("Atajos", "Shortcuts"), G_ATAJOS, 1),
+    (tx("Permisos", "Permissions"), G_PERMISOS, 2),
 ];
 pub const PAGES: usize = NAV_ITEMS.len();
-const NAV_GROUPS: [Txt; 2] = [
+const NAV_GROUPS: [Txt; 3] = [
+    tx("Consumo", "Activity"),
     tx("Preferencias", "Preferences"),
     tx("Privacidad", "Privacy"),
 ];
@@ -243,12 +255,14 @@ enum RowId {
     Notify,
     NotifyFirst,
     NotifySecond,
+    NotifyPace,
     CheckUpdates,
     Hotkey(usize),
     Usage,
     Account,
     Plan,
     Gemini,
+    Names,
     Revoke,
 }
 
@@ -260,7 +274,7 @@ struct RowSpec {
     line: bool,
 }
 
-const ALL_ROWS: [RowSpec; 30] = [
+const ALL_ROWS: [RowSpec; 32] = [
     // Apariencia
     RowSpec {
         id: RowId::Style,
@@ -462,6 +476,22 @@ const ALL_ROWS: [RowSpec; 30] = [
             "If equal to the first, only one alert is sent.",
         ),
         keywords: ("notificacion umbral nivel", "notification threshold level"),
+        line: true,
+    },
+    RowSpec {
+        id: RowId::NotifyPace,
+        title: tx(
+            "Avisar si a este ritmo no alcanza",
+            "Alert when the pace is too fast",
+        ),
+        desc: tx(
+            "Una vez por ventana de 5 horas, si el cupo se acabaría antes de renovarse. Necesita unos 20 minutos de uso para calcularlo.",
+            "Once per 5-hour window, if the quota would run out before it renews. Needs about 20 minutes of usage to work it out.",
+        ),
+        keywords: (
+            "ritmo velocidad notificacion agotar",
+            "pace rate speed notification run out",
+        ),
         line: false,
     },
     RowSpec {
@@ -582,6 +612,16 @@ const ALL_ROWS: [RowSpec; 30] = [
             "Runs agy usage to read limits and reads local Antigravity counters. Never reads your credentials.",
         ),
         keywords: ("gemini antigravity agy limite", "gemini antigravity agy limit"),
+        line: true,
+    },
+    RowSpec {
+        id: RowId::Names,
+        title: tx("Nombres de proyecto y modelo", "Project and model names"),
+        desc: tx(
+            "Reparte el gasto por proyecto y por modelo en la página Uso, y estima su costo. Los nombres se quedan en este PC.",
+            "Breaks down usage by project and model on the Usage page and estimates its cost. The names stay on this PC.",
+        ),
+        keywords: ("gasto costo dinero carpeta", "spending cost money folder"),
         line: false,
     },
     RowSpec {
@@ -677,6 +717,7 @@ enum Action {
     ToggleStartup(bool),
     ToggleNotify(bool),
     ChangeNotifyAt(usize, u8),
+    ToggleNotifyPace(bool),
     ToggleCheckUpdates(bool),
     OpenReleases,
     StartCapture(usize),
@@ -684,6 +725,7 @@ enum Action {
     ToggleAccount(bool),
     TogglePlan(bool),
     ToggleGemini(bool),
+    ToggleNames(bool),
     Revoke,
     CloseWindow,
     FocusEdit(HWND),
@@ -737,12 +779,13 @@ impl Fonts {
 
 // --- Bloques y layout ---
 
-/// Textos de página: título de sección, grupo y aviso de búsqueda sin resultados.
+/// Textos de página: título de sección, grupo, aviso vacío y nota al pie.
 #[derive(Clone, Copy)]
 enum TextKind {
     Header,
     Group,
     Empty,
+    Note,
 }
 
 enum Block {
@@ -773,6 +816,13 @@ enum Block {
     SwatchStrip {
         rect: Rect,
         cells: Vec<(Rect, String)>,
+    },
+    Usage {
+        rect: Rect,
+        legend_inline: bool,
+        chart_y: f32,
+        chart_h: f32,
+        lists_y: Option<f32>,
     },
 }
 
@@ -1034,12 +1084,101 @@ fn row_ctrl_size(
         | RowId::ShowGemini
         | RowId::Startup
         | RowId::Notify
+        | RowId::NotifyPace
         | RowId::CheckUpdates
         | RowId::Usage
         | RowId::Account
         | RowId::Plan
-        | RowId::Gemini => (px(42.0, k), px(24.0, k)),
+        | RowId::Gemini
+        | RowId::Names => (px(42.0, k), px(24.0, k)),
         RowId::Revoke => (fit_btn(px(130.0, k), G_REVOKE, lang::t("Revocar", "Revoke")), h),
+    }
+}
+
+fn usage_colors(dark: bool) -> (Color, Color) {
+    if dark {
+        (Color::rgb(0xD9, 0x77, 0x57), Color::rgb(0x5B, 0x9B, 0xF0))
+    } else {
+        (Color::rgb(0xB8, 0x56, 0x2F), Color::rgb(0x2A, 0x66, 0xC8))
+    }
+}
+
+fn usage_summary_text_for(u: &Usage, l: Lang) -> String {
+    let total = util::fmt_tokens(u.claude.saturating_add(u.gemini) as f64);
+    let tmpl = lang::pick_for(
+        l,
+        tx(
+            "Últimos 7 días: {} tokens nuevos",
+            "Last 7 days: {} new tokens",
+        ),
+    );
+    let mut s = lang::format_template(tmpl, &[total]);
+    if let Some(c) = u.cost {
+        s.push_str(&format!(" · ≈ {}", usage::fmt_cost(c)));
+    }
+    s
+}
+
+/// Formatea caché releída: millones enteros desde 1M (`1638M`), si no `fmt_tokens`.
+fn fmt_cache_tokens(n: i64) -> String {
+    if n >= 1_000_000 {
+        format!("{}M", (n as f64 / 1e6).round() as i64)
+    } else {
+        util::fmt_tokens(n.max(0) as f64)
+    }
+}
+
+fn usage_cache_text_for(u: &Usage, l: Lang) -> Option<String> {
+    if u.cache_read <= 0 {
+        return None;
+    }
+    let tmpl = lang::pick_for(l, tx("+ {} de caché releída", "+ {} re-read from cache"));
+    Some(lang::format_template(tmpl, &[fmt_cache_tokens(u.cache_read)]))
+}
+
+fn usage_footnote_text_for(u: &Usage, l: Lang) -> String {
+    let mut parts = vec![lang::pick_for(
+        l,
+        tx(
+            "Tokens nuevos: lo que la IA lee por primera vez más lo que responde, igual que «hoy» en el widget. La caché es la conversación que relee en cada paso.",
+            "New tokens: what the AI reads for the first time plus what it answers, like \"today\" in the widget. Cache is the conversation it re-reads at every step.",
+        ),
+    )];
+    if u.cost.is_some() {
+        parts.push(lang::pick_for(
+            l,
+            tx(
+                "El costo es una estimación con precios de API de diciembre de 2026: con una suscripción no pagas ese monto.",
+                "The cost is an estimate at December 2026 API prices: with a subscription you do not pay that amount.",
+            ),
+        ));
+    }
+    if u.unpriced {
+        parts.push(lang::pick_for(
+            l,
+            tx(
+                "Algunos modelos no tienen precio conocido y no suman.",
+                "Some models have no known price and are not counted.",
+            ),
+        ));
+    }
+    parts.join(" ")
+}
+
+fn measure_usage_legend(mc: &Canvas<'_>, fonts: &Fonts, k: f32) -> f32 {
+    let sq = px(9.0, k);
+    let sq_gap = px(5.0, k);
+    let item_gap = px(14.0, k);
+    let cw = mc.measure("Claude", &fonts.small).0;
+    let gw = mc.measure("Gemini", &fonts.small).0;
+    sq + sq_gap + cw + item_gap + sq + sq_gap + gw
+}
+
+fn usage_item_value(it: &usage::Item) -> String {
+    let tot = util::fmt_tokens(it.claude.saturating_add(it.gemini) as f64);
+    match it.cost {
+        Some(c) => format!("{} · {}", tot, usage::fmt_cost(c)),
+        None => tot,
     }
 }
 
@@ -1053,8 +1192,40 @@ fn compute_layout(
     page: usize,
     query: &str,
     settings: &Settings,
+    usage: Option<&Usage>,
     scroll_y: f32,
     new_version: bool,
+) -> Layout {
+    compute_layout_in(
+        measure_canvas,
+        fonts,
+        scale,
+        client_w,
+        client_h,
+        page,
+        query,
+        settings,
+        usage,
+        scroll_y,
+        new_version,
+        lang::current(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_layout_in(
+    measure_canvas: &Canvas<'_>,
+    fonts: &Fonts,
+    scale: f32,
+    client_w: f32,
+    client_h: f32,
+    page: usize,
+    query: &str,
+    settings: &Settings,
+    usage: Option<&Usage>,
+    scroll_y: f32,
+    new_version: bool,
+    ui_lang: Lang,
 ) -> Layout {
     let k = scale;
     let side_w = px(SIDE_W, k);
@@ -1162,6 +1333,13 @@ fn compute_layout(
             cell: f32,
             gap: f32,
         },
+        Usage {
+            h: f32,
+            legend_inline: bool,
+            chart_off: f32,
+            chart_h: f32,
+            lists_off: Option<f32>,
+        },
     }
 
     let mut protos = Vec::new();
@@ -1183,10 +1361,10 @@ fn compute_layout(
         let text_w = (row_w - cw - px(40.0, k)).max(px(120.0, k));
         let top_pad = px(16.0, k);
         let title_h = measure_canvas
-            .measure_wrapped(lang::pick(spec.title), &fonts.row_title, text_w)
+            .measure_wrapped(lang::pick_for(ui_lang, spec.title), &fonts.row_title, text_w)
             .1;
         let desc_h = measure_canvas
-            .measure_wrapped(lang::pick(spec.desc), &fonts.desc, text_w)
+            .measure_wrapped(lang::pick_for(ui_lang, spec.desc), &fonts.desc, text_w)
             .1;
         let h = (top_pad * 2.0 + title_h + px(3.0, k) + desc_h).max(ch + top_pad * 2.0);
         protos.push(Proto::Row {
@@ -1219,6 +1397,17 @@ fn compute_layout(
         });
     };
 
+    let push_empty = |protos: &mut Vec<Proto>, msg: String| {
+        let pt = px(8.0, k);
+        let th = measure_canvas.measure_wrapped(&msg, &fonts.body, row_w).1;
+        protos.push(Proto::Text(TextKind::Empty, msg, pt, pt + th + px(8.0, k)));
+    };
+    let push_note = |protos: &mut Vec<Proto>, msg: String| {
+        let pt = px(12.0, k);
+        let th = measure_canvas.measure_wrapped(&msg, &fonts.desc, row_w).1;
+        protos.push(Proto::Text(TextKind::Note, msg, pt, pt + th + px(8.0, k)));
+    };
+
     let q_trimmed = query.trim();
     let q_folded = fold(q_trimmed);
     if !q_folded.is_empty() {
@@ -1244,15 +1433,102 @@ fn compute_layout(
                 "No results for \"{}\"",
                 q_trimmed
             );
-            let pt = px(8.0, k);
-            let th = measure_canvas.measure_wrapped(&msg, &fonts.body, row_w).1;
-            protos.push(Proto::Text(TextKind::Empty, msg, pt, pt + th + px(8.0, k)));
+            push_empty(&mut protos, msg);
         }
     } else {
         let p = page.min(NAV_ITEMS.len() - 1);
-        push_header(&mut protos, lang::pick(NAV_ITEMS[p].0).to_string());
+        push_header(&mut protos, lang::pick_for(ui_lang, NAV_ITEMS[p].0).to_string());
         match p {
-            0 => {
+            PAGE_USAGE => match usage {
+                None => {
+                    push_empty(
+                        &mut protos,
+                        lang::pick_for(ui_lang, tx("Cargando…", "Loading…")).to_string(),
+                    );
+                }
+                Some(u) if u.claude.saturating_add(u.gemini).saturating_add(u.cache_read) == 0 => {
+                    push_empty(
+                        &mut protos,
+                        lang::pick_for(
+                            ui_lang,
+                            tx(
+                                "Sin uso en los últimos 7 días.",
+                                "No usage in the last 7 days.",
+                            ),
+                        )
+                        .to_string(),
+                    );
+                    if !u.names {
+                        push_row(&mut protos, RowId::Names);
+                    }
+                }
+                Some(u) => {
+                    let sample = gfx::line_sample(ui_lang);
+                    let summary_txt = usage_summary_text_for(u, ui_lang);
+                    let cache_txt = usage_cache_text_for(u, ui_lang);
+                    let cache_gap = px(2.0, k);
+                    let cache_h = cache_txt
+                        .as_deref()
+                        .map(|ct| {
+                            cache_gap + measure_canvas.measure_wrapped(ct, &fonts.small, row_w).1
+                        })
+                        .unwrap_or(0.0);
+                    let has_legend = u.claude > 0 && u.gemini > 0;
+                    let legend_w = if has_legend {
+                        measure_usage_legend(measure_canvas, fonts, k)
+                    } else {
+                        0.0
+                    };
+                    let single_w = measure_canvas.measure(&summary_txt, &fonts.row_title).0;
+                    let legend_inline =
+                        !has_legend || single_w + px(12.0, k) + legend_w <= row_w;
+                    let summary_h = if legend_inline {
+                        measure_canvas
+                            .measure(&summary_txt, &fonts.row_title)
+                            .1
+                            .max(px(18.0, k))
+                            + cache_h
+                    } else {
+                        measure_canvas
+                            .measure_wrapped(&summary_txt, &fonts.row_title, row_w)
+                            .1
+                            + cache_h
+                            + px(6.0, k)
+                            + measure_canvas.measure(sample, &fonts.small).1
+                    };
+                    let chart_off = summary_h + px(12.0, k);
+                    let chart_h = px(170.0, k);
+                    let list_rows = if u.names {
+                        u.projects.len().max(u.models.len())
+                    } else {
+                        0
+                    };
+                    let (lists_off, h) = if list_rows > 0 {
+                        let sec_h =
+                            measure_canvas.measure(sample, &fonts.row_title).1 + px(10.0, k);
+                        let item_txt_h = measure_canvas.measure(sample, &fonts.desc).1;
+                        let track_h = px(4.0, k).max(2.0);
+                        let pitch = item_txt_h + px(4.0, k) + track_h + px(10.0, k);
+                        let lists_h = sec_h + list_rows as f32 * pitch - px(6.0, k);
+                        let loff = chart_off + chart_h + px(18.0, k);
+                        (Some(loff), loff + lists_h)
+                    } else {
+                        (None, chart_off + chart_h + px(8.0, k))
+                    };
+                    protos.push(Proto::Usage {
+                        h,
+                        legend_inline,
+                        chart_off,
+                        chart_h,
+                        lists_off,
+                    });
+                    if !u.names {
+                        push_row(&mut protos, RowId::Names);
+                    }
+                    push_note(&mut protos, usage_footnote_text_for(u, ui_lang));
+                }
+            },
+            PAGE_APPEARANCE => {
                 push_row(&mut protos, RowId::Style);
                 push_row(&mut protos, RowId::Theme);
                 push_row(&mut protos, RowId::Font);
@@ -1261,13 +1537,13 @@ fn compute_layout(
                 push_row(&mut protos, RowId::Language);
                 push_row(&mut protos, RowId::ResetLook);
             }
-            1 => {
+            PAGE_COLORS => {
                 push_row(&mut protos, RowId::ColorTarget);
                 push_editor(&mut protos);
                 push_row(&mut protos, RowId::Favorites);
                 push_favs(&mut protos);
             }
-            2 => {
+            PAGE_WINDOW => {
                 push_row(&mut protos, RowId::Taskbar);
                 if settings.taskbar {
                     push_row(&mut protos, RowId::KeepFloating);
@@ -1280,14 +1556,15 @@ fn compute_layout(
                 push_group(&mut protos, lang::t("Inicio", "Startup"));
                 push_row(&mut protos, RowId::Startup);
             }
-            3 => {
+            PAGE_ALERTS => {
                 push_row(&mut protos, RowId::Notify);
                 push_row(&mut protos, RowId::NotifyFirst);
                 push_row(&mut protos, RowId::NotifySecond);
+                push_row(&mut protos, RowId::NotifyPace);
                 push_group(&mut protos, lang::t("Versiones", "Versions"));
                 push_row(&mut protos, RowId::CheckUpdates);
             }
-            4 => {
+            PAGE_HOTKEYS => {
                 for i in 0..hotkeys::COUNT {
                     push_row(&mut protos, RowId::Hotkey(i));
                 }
@@ -1297,6 +1574,7 @@ fn compute_layout(
                 push_row(&mut protos, RowId::Account);
                 push_row(&mut protos, RowId::Plan);
                 push_row(&mut protos, RowId::Gemini);
+                push_row(&mut protos, RowId::Names);
                 push_group(&mut protos, lang::t("Zona de riesgo", "Danger zone"));
                 push_row(&mut protos, RowId::Revoke);
             }
@@ -1309,7 +1587,8 @@ fn compute_layout(
             Proto::Text(_, _, _, h)
             | Proto::Row { h, .. }
             | Proto::ColorEditor { h }
-            | Proto::SwatchStrip { h, .. } => *h,
+            | Proto::SwatchStrip { h, .. }
+            | Proto::Usage { h, .. } => *h,
         };
     }
     total_h += px(24.0, k);
@@ -1391,10 +1670,12 @@ fn compute_layout(
                             | RowId::ShowGemini
                             | RowId::Startup
                             | RowId::Notify
+                            | RowId::NotifyPace
                             | RowId::CheckUpdates
                             | RowId::Account
                             | RowId::Plan
-                            | RowId::Gemini => lo.hits.push((ctrl_rect, HitTarget::Toggle(id))),
+                            | RowId::Gemini
+                            | RowId::Names => lo.hits.push((ctrl_rect, HitTarget::Toggle(id))),
                             RowId::Usage => {}
                             RowId::Hotkey(i) => {
                                 if settings.hotkeys[i].is_some() {
@@ -1523,6 +1804,22 @@ fn compute_layout(
                 lo.blocks.push(Block::SwatchStrip { rect, cells });
                 y += h;
             }
+            Proto::Usage {
+                h,
+                legend_inline,
+                chart_off,
+                chart_h,
+                lists_off,
+            } => {
+                lo.blocks.push(Block::Usage {
+                    rect: Rect::new(content_x, y, row_w, h),
+                    legend_inline,
+                    chart_y: y + chart_off,
+                    chart_h,
+                    lists_y: lists_off.map(|o| y + o),
+                });
+                y += h;
+            }
         }
     }
 
@@ -1604,6 +1901,7 @@ struct PaintArgs<'a> {
     query: &'a str,
     settings: &'a Settings,
     consent: &'a Consent,
+    usage: Option<&'a Usage>,
     startup: bool,
     edit_key_idx: usize,
     hsv: (f64, f64, f64),
@@ -1827,6 +2125,9 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
                         TextKind::Group => c.text(text, &f.group, p.text, r, Align::Near, Align::Near),
                         TextKind::Empty => {
                             c.text_wrapped(text, &f.body, p.muted, r, Align::Near, Align::Near)
+                        }
+                        TextKind::Note => {
+                            c.text_wrapped(text, &f.desc, p.muted, r, Align::Near, Align::Near)
                         }
                     }
                 }
@@ -2059,10 +2360,12 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
                     | RowId::ShowGemini
                     | RowId::Startup
                     | RowId::Notify
+                    | RowId::NotifyPace
                     | RowId::CheckUpdates
                     | RowId::Account
                     | RowId::Plan
-                    | RowId::Gemini => {
+                    | RowId::Gemini
+                    | RowId::Names => {
                         let on = match *id {
                             RowId::Taskbar => a.settings.taskbar,
                             RowId::KeepFloating => a.settings.keep_floating,
@@ -2072,10 +2375,12 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
                             RowId::ShowGemini => a.settings.show_gemini,
                             RowId::Startup => a.startup,
                             RowId::Notify => a.settings.notify,
+                            RowId::NotifyPace => a.settings.notify_pace,
                             RowId::CheckUpdates => a.settings.check_updates,
                             RowId::Account => a.consent.account,
                             RowId::Plan => a.consent.plan,
                             RowId::Gemini => a.consent.gemini,
+                            RowId::Names => a.consent.names,
                             _ => false,
                         };
                         let t = an.value(AnimKey::Toggle(*id), if on { 1.0 } else { 0.0 }, MOVE_MS);
@@ -2267,6 +2572,31 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
                     }
                 }
             }
+            Block::Usage {
+                rect,
+                legend_inline,
+                chart_y,
+                chart_h,
+                lists_y,
+            } => {
+                if intersects_y(*rect, content_clip) {
+                    if let Some(u) = a.usage {
+                        draw_usage_block(
+                            c,
+                            *rect,
+                            *legend_inline,
+                            *chart_y,
+                            *chart_h,
+                            *lists_y,
+                            content_clip,
+                            u,
+                            f,
+                            p,
+                            k,
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -2298,6 +2628,403 @@ fn intersect_rect(a: Rect, b: Rect) -> Rect {
     let x1 = a.right().min(b.right());
     let y1 = a.bottom().min(b.bottom());
     Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
+}
+
+/// Rectángulo con esquinas redondeadas solo arriba (recorta la extensión inferior).
+fn fill_top_round(c: &mut Canvas<'_>, r: Rect, radius: f32, color: Color, content_clip: Rect) {
+    let rad = radius.min(r.w / 2.0).min(r.h);
+    if rad < 1.0 || r.h <= rad {
+        c.fill_rect(r, color);
+        return;
+    }
+    let clip = intersect_rect(r, content_clip);
+    if clip.w <= 0.0 || clip.h <= 0.0 {
+        return;
+    }
+    c.clip(clip);
+    c.fill_round(Rect::new(r.x, r.y, r.w, r.h + rad), rad, color, None);
+    c.clip(content_clip);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_usage_legend(
+    c: &mut Canvas<'_>,
+    x: f32,
+    y: f32,
+    h: f32,
+    claude_col: Color,
+    gemini_col: Color,
+    fonts: &Fonts,
+    p: Palette,
+    k: f32,
+) {
+    let sq = px(9.0, k);
+    let sq_r = px(2.0, k);
+    let sq_gap = px(5.0, k);
+    let item_gap = px(14.0, k);
+    let mut cx = x;
+    for (col, label) in [(claude_col, "Claude"), (gemini_col, "Gemini")] {
+        let sy = y + ((h - sq) / 2.0).round();
+        c.fill_round(Rect::new(cx, sy, sq, sq), sq_r, col, None);
+        cx += sq + sq_gap;
+        let tw = c.measure(label, &fonts.small).0;
+        c.text(
+            label,
+            &fonts.small,
+            p.muted,
+            Rect::new(cx, y, tw + 2.0, h),
+            Align::Near,
+            Align::Center,
+        );
+        cx += tw + item_gap;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_usage_list(
+    c: &mut Canvas<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    title: &str,
+    items: &[usage::Item],
+    claude_col: Color,
+    gemini_col: Color,
+    content_clip: Rect,
+    fonts: &Fonts,
+    p: Palette,
+    k: f32,
+) {
+    let sample = gfx::line_sample(lang::current());
+    let title_h = c.measure(sample, &fonts.row_title).1;
+    let shown_title = fit_ellipsis(c, title, &fonts.row_title, w);
+    c.text(
+        &shown_title,
+        &fonts.row_title,
+        p.text,
+        Rect::new(x, y, w, title_h + 2.0),
+        Align::Near,
+        Align::Near,
+    );
+
+    let max_cost = items
+        .iter()
+        .filter_map(|it| it.cost)
+        .fold(0.0f64, f64::max);
+    let item_txt_h = c.measure(sample, &fonts.desc).1;
+    let track_h = px(4.0, k).max(2.0);
+    let track_r = track_h / 2.0;
+    let min_seg = px(2.0, k).max(2.0);
+    let pitch = item_txt_h + px(4.0, k) + track_h + px(10.0, k);
+    let mut iy = y + title_h + px(10.0, k);
+
+    for it in items {
+        let val_str = usage_item_value(it);
+        let shown_val = fit_ellipsis(c, &val_str, &fonts.desc, w * 0.58);
+        let val_w = c.measure(&shown_val, &fonts.desc).0;
+        let name_max = (w - val_w - px(8.0, k)).max(px(20.0, k));
+        let shown_name = fit_ellipsis(c, &it.label, &fonts.desc, name_max);
+
+        c.text(
+            &shown_name,
+            &fonts.desc,
+            p.text,
+            Rect::new(x, iy, name_max + 1.0, item_txt_h + 1.0),
+            Align::Near,
+            Align::Near,
+        );
+        c.text(
+            &shown_val,
+            &fonts.desc,
+            p.muted,
+            Rect::new(x + w - val_w - 1.0, iy, val_w + 1.0, item_txt_h + 1.0),
+            Align::Far,
+            Align::Near,
+        );
+
+        let ty = iy + item_txt_h + px(4.0, k);
+        let track = Rect::new(x, ty, w, track_h);
+        c.fill_round(track, track_r, p.line, None);
+
+        // Barra proporcional al costo, dividida por costo de Claude y Gemini; sin precio queda vacía.
+        if max_cost > 0.0 {
+            if let Some(cost) = it.cost.filter(|&c| c > 0.0) {
+                let fill_w = ((cost / max_cost) * w as f64).round() as f32;
+                let cc = it.claude_cost.max(0.0);
+                let gc = it.gemini_cost.max(0.0);
+                if cc > 0.0 && gc > 0.0 {
+                    let fw = fill_w.clamp(2.0 * min_seg, w);
+                    let cw = (((cc / (cc + gc)) * fw as f64).round() as f32)
+                        .clamp(min_seg, fw - min_seg);
+                    let pill = Rect::new(x, ty, fw, track_h);
+                    let left_clip = intersect_rect(Rect::new(x, ty, cw, track_h), content_clip);
+                    if left_clip.w > 0.0 && left_clip.h > 0.0 {
+                        c.clip(left_clip);
+                        c.fill_round(pill, track_r, claude_col, None);
+                    }
+                    let right_clip = intersect_rect(
+                        Rect::new(x + cw, ty, (fw - cw).max(0.0), track_h),
+                        content_clip,
+                    );
+                    if right_clip.w > 0.0 && right_clip.h > 0.0 {
+                        c.clip(right_clip);
+                        c.fill_round(pill, track_r, gemini_col, None);
+                    }
+                    c.clip(content_clip);
+                } else {
+                    let fw = fill_w.clamp(min_seg, w);
+                    let col = if cc > 0.0 { claude_col } else { gemini_col };
+                    c.fill_round(Rect::new(x, ty, fw, track_h), track_r, col, None);
+                }
+            }
+        }
+        iy += pitch;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_usage_block(
+    c: &mut Canvas<'_>,
+    rect: Rect,
+    legend_inline: bool,
+    chart_y: f32,
+    chart_h: f32,
+    lists_y: Option<f32>,
+    content_clip: Rect,
+    u: &Usage,
+    fonts: &Fonts,
+    p: Palette,
+    k: f32,
+) {
+    let (claude_col, gemini_col) = usage_colors(p.dark);
+    let cur_lang = lang::current();
+    let summary_txt = usage_summary_text_for(u, cur_lang);
+    let cache_txt = usage_cache_text_for(u, cur_lang);
+    let cache_gap = px(2.0, k);
+    let has_legend = u.claude > 0 && u.gemini > 0;
+    let legend_w = if has_legend {
+        measure_usage_legend(c, fonts, k)
+    } else {
+        0.0
+    };
+
+    // Línea de resumen, caché releída (si > 0) y leyenda (solo si ambas IA tienen tokens).
+    if legend_inline {
+        let title_h = c
+            .measure(&summary_txt, &fonts.row_title)
+            .1
+            .max(px(18.0, k));
+        let left_w = if has_legend {
+            (rect.w - legend_w - px(12.0, k)).max(px(60.0, k))
+        } else {
+            rect.w
+        };
+        let shown = fit_ellipsis(c, &summary_txt, &fonts.row_title, left_w);
+        c.text(
+            &shown,
+            &fonts.row_title,
+            p.text,
+            Rect::new(rect.x, rect.y, left_w + 1.0, title_h),
+            Align::Near,
+            Align::Center,
+        );
+        if has_legend {
+            draw_usage_legend(
+                c,
+                rect.right() - legend_w,
+                rect.y,
+                title_h,
+                claude_col,
+                gemini_col,
+                fonts,
+                p,
+                k,
+            );
+        }
+        if let Some(ref ct) = cache_txt {
+            let ch = c.measure_wrapped(ct, &fonts.small, rect.w).1;
+            c.text_wrapped(
+                ct,
+                &fonts.small,
+                p.muted,
+                Rect::new(rect.x, rect.y + title_h + cache_gap, rect.w, ch + 2.0),
+                Align::Near,
+                Align::Near,
+            );
+        }
+    } else {
+        let lh = c.measure_wrapped(&summary_txt, &fonts.row_title, rect.w).1;
+        c.text_wrapped(
+            &summary_txt,
+            &fonts.row_title,
+            p.text,
+            Rect::new(rect.x, rect.y, rect.w, lh + 2.0),
+            Align::Near,
+            Align::Near,
+        );
+        let mut cy = rect.y + lh;
+        if let Some(ref ct) = cache_txt {
+            cy += cache_gap;
+            let ch = c.measure_wrapped(ct, &fonts.small, rect.w).1;
+            c.text_wrapped(
+                ct,
+                &fonts.small,
+                p.muted,
+                Rect::new(rect.x, cy, rect.w, ch + 2.0),
+                Align::Near,
+                Align::Near,
+            );
+            cy += ch;
+        }
+        if has_legend {
+            let small_h = c.measure("Claude", &fonts.small).1;
+            draw_usage_legend(
+                c,
+                rect.x,
+                cy + px(6.0, k),
+                small_h,
+                claude_col,
+                gemini_col,
+                fonts,
+                p,
+                k,
+            );
+        }
+    }
+
+    // Gráfico de 7 columnas apiladas: Claude abajo, Gemini arriba.
+    let sample = gfx::line_sample(lang::current());
+    let val_h = c.measure("888M", &fonts.small).1;
+    let lbl_h = c.measure(sample, &fonts.small).1;
+    let base_y = chart_y + chart_h - lbl_h - px(6.0, k);
+    let top_limit = chart_y + val_h + px(4.0, k);
+    let bar_area_h = (base_y - top_limit).max(px(24.0, k));
+    let n = u.days.len().max(1);
+    let slot_w = rect.w / n as f32;
+    let col_w = px(44.0, k).min((slot_w - px(8.0, k)).max(px(10.0, k)));
+    let seg_gap = px(2.0, k);
+    let min_seg = px(2.0, k).max(2.0);
+    let top_rad = px(3.0, k);
+    let max_day = u
+        .days
+        .iter()
+        .map(|d| d.claude.saturating_add(d.gemini))
+        .max()
+        .unwrap_or(0)
+        .max(1);
+
+    c.line(rect.x, base_y + 0.5, rect.right(), base_y + 0.5, p.line, 1.0);
+
+    let max_slot_txt = (slot_w - px(4.0, k)).max(px(12.0, k));
+    for (i, day) in u.days.iter().enumerate() {
+        let slot_x = rect.x + i as f32 * slot_w;
+        let col_x = slot_x + ((slot_w - col_w) / 2.0).round();
+        let day_tot = day.claude.saturating_add(day.gemini);
+        if day_tot > 0 {
+            let top_y = if day.claude > 0 && day.gemini > 0 {
+                let tot_h = (((day_tot as f64 / max_day as f64) * bar_area_h as f64).round()
+                    as f32)
+                    .clamp(2.0 * min_seg + seg_gap, bar_area_h);
+                let avail = (tot_h - seg_gap).max(2.0 * min_seg);
+                let c_h = (((day.claude as f64 / day_tot as f64) * avail as f64).round() as f32)
+                    .clamp(min_seg, avail - min_seg);
+                let g_h = (avail - c_h).max(min_seg);
+                let cy = base_y - c_h;
+                let gy = cy - seg_gap - g_h;
+                c.fill_rect(Rect::new(col_x, cy, col_w, c_h), claude_col);
+                fill_top_round(
+                    c,
+                    Rect::new(col_x, gy, col_w, g_h),
+                    top_rad,
+                    gemini_col,
+                    content_clip,
+                );
+                gy
+            } else if day.claude > 0 {
+                let c_h = (((day.claude as f64 / max_day as f64) * bar_area_h as f64).round()
+                    as f32)
+                    .clamp(min_seg, bar_area_h);
+                let cy = base_y - c_h;
+                fill_top_round(
+                    c,
+                    Rect::new(col_x, cy, col_w, c_h),
+                    top_rad,
+                    claude_col,
+                    content_clip,
+                );
+                cy
+            } else {
+                let g_h = (((day.gemini as f64 / max_day as f64) * bar_area_h as f64).round()
+                    as f32)
+                    .clamp(min_seg, bar_area_h);
+                let gy = base_y - g_h;
+                fill_top_round(
+                    c,
+                    Rect::new(col_x, gy, col_w, g_h),
+                    top_rad,
+                    gemini_col,
+                    content_clip,
+                );
+                gy
+            };
+
+            let val_txt = util::fmt_tokens(day_tot as f64);
+            let shown_val = fit_ellipsis(c, &val_txt, &fonts.small, max_slot_txt);
+            let val_y = (top_y - val_h - px(3.0, k)).max(chart_y);
+            c.text(
+                &shown_val,
+                &fonts.small,
+                p.text,
+                Rect::new(slot_x, val_y, slot_w, val_h),
+                Align::Center,
+                Align::Far,
+            );
+        }
+
+        let shown_lbl = fit_ellipsis(c, &day.label, &fonts.small, max_slot_txt);
+        c.text(
+            &shown_lbl,
+            &fonts.small,
+            p.muted,
+            Rect::new(slot_x, base_y + px(6.0, k), slot_w, lbl_h),
+            Align::Center,
+            Align::Near,
+        );
+    }
+
+    // Listas por proyecto y por modelo cuando hay permiso de nombres.
+    if let Some(ly) = lists_y {
+        let col_gap = px(32.0, k);
+        let col_w = ((rect.w - col_gap) / 2.0).floor().max(px(80.0, k));
+        draw_usage_list(
+            c,
+            rect.x,
+            ly,
+            col_w,
+            lang::t("Por proyecto", "By project"),
+            &u.projects,
+            claude_col,
+            gemini_col,
+            content_clip,
+            fonts,
+            p,
+            k,
+        );
+        draw_usage_list(
+            c,
+            rect.x + col_w + col_gap,
+            ly,
+            col_w,
+            lang::t("Por modelo", "By model"),
+            &u.models,
+            claude_col,
+            gemini_col,
+            content_clip,
+            fonts,
+            p,
+            k,
+        );
+    }
 }
 
 /// Tarjeta estática con aspecto real del widget para previsualizar los colores elegidos.
@@ -2864,6 +3591,7 @@ impl SettingsWin {
         let fonts = Fonts::new(scale, &settings.font);
         let wheel_cache = build_wheel_bitmap(px(220.0, scale) as i32);
         let mut backbuf = Bitmap::new(cw, ch);
+        let usage = stored_usage();
         let layout = {
             let canvas = backbuf.canvas();
             compute_layout(
@@ -2872,9 +3600,10 @@ impl SettingsWin {
                 scale,
                 cw as f32,
                 ch as f32,
-                0,
+                PAGE_APPEARANCE,
                 "",
                 &settings,
+                usage.as_ref(),
                 0.0,
                 version::available(),
             )
@@ -2884,7 +3613,7 @@ impl SettingsWin {
             search_hwnd,
             hex_hwnd,
             scale,
-            page: 0,
+            page: PAGE_APPEARANCE,
             query: String::new(),
             edit_key_idx,
             hsv,
@@ -2924,6 +3653,7 @@ impl SettingsWin {
         if self.wheel_cache.width() != wheel_d {
             self.wheel_cache = build_wheel_bitmap(wheel_d);
         }
+        let usage = stored_usage();
         let lo = {
             let canvas = self.backbuf.canvas();
             compute_layout(
@@ -2935,6 +3665,7 @@ impl SettingsWin {
                 self.page,
                 &self.query,
                 settings,
+                usage.as_ref(),
                 self.scroll_y,
                 version::available(),
             )
@@ -2990,6 +3721,7 @@ impl SettingsWin {
             _ => None,
         };
         self.anims.begin(Instant::now(), anim::system_enabled());
+        let usage = stored_usage();
         let mut canvas = self.backbuf.canvas();
         let args = PaintArgs {
             layout: &self.layout,
@@ -3000,6 +3732,7 @@ impl SettingsWin {
             query: &self.query,
             settings,
             consent,
+            usage: usage.as_ref(),
             startup: self.startup,
             edit_key_idx: self.edit_key_idx,
             hsv: self.hsv,
@@ -3020,8 +3753,58 @@ impl SettingsWin {
 
 thread_local! {
     static UI: RefCell<Option<SettingsWin>> = const { RefCell::new(None) };
+    static USAGE: RefCell<Option<Usage>> = const { RefCell::new(None) };
     static ORIG_EDIT_PROC: Cell<WNDPROC> = const { Cell::new(None) };
     static CLASS_REGISTERED: Cell<bool> = const { Cell::new(false) };
+}
+
+fn stored_usage() -> Option<Usage> {
+    USAGE.with(|cell| cell.borrow().clone())
+}
+
+/// Quita nombres y costos de un resumen cuando no hay permiso de nombres.
+fn sanitize_usage(mut u: Usage, allow_names: bool) -> Usage {
+    if !allow_names {
+        u.projects.clear();
+        u.models.clear();
+        u.cost = None;
+        u.unpriced = false;
+        u.names = false;
+    }
+    u
+}
+
+/// Actualiza el resumen de Uso; solo recalcula y repinta si la ventana está abierta en esa página sin búsqueda.
+pub fn set_usage(next: Option<Usage>) {
+    // En modo bench/demo se conservan los datos de ejemplo; en uso normal manda el permiso actual.
+    let allow_names = app::is_bench() || app::consent().names;
+    let next = next.map(|u| sanitize_usage(u, allow_names));
+    let changed = USAGE.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if *slot == next {
+            false
+        } else {
+            *slot = next;
+            true
+        }
+    });
+    if !changed {
+        return;
+    }
+    let settings = app::settings();
+    let hwnd = UI.with(|cell| {
+        let mut borrow = cell.borrow_mut();
+        let w = borrow.as_mut()?;
+        if w.page != PAGE_USAGE || !w.query.trim().is_empty() {
+            return None;
+        }
+        w.relayout(&settings);
+        Some(w.hwnd)
+    });
+    if let Some(hwnd) = hwnd {
+        position_child_edits();
+        invalidate(hwnd);
+    }
 }
 
 /// Ejecuta `f` sobre la ventana abierta, si existe. No llamar con UI prestada ni dentro de Win32 que despache mensajes.
@@ -3281,13 +4064,22 @@ pub fn render_page(page: usize, scale: f32) -> Bitmap {
 }
 
 fn render_page_with(page: usize, scale: f32, settings: &Settings) -> Bitmap {
+    render_page_full(page, scale, settings, &app::consent(), stored_usage().as_ref())
+}
+
+fn render_page_full(
+    page: usize,
+    scale: f32,
+    settings: &Settings,
+    consent: &Consent,
+    usage: Option<&Usage>,
+) -> Bitmap {
     let k = if scale.is_finite() {
         scale.clamp(0.5, 4.0)
     } else {
         1.0
     };
     let p = page.min(NAV_ITEMS.len() - 1);
-    let consent = app::consent();
     let startup = Startup::is_enabled();
     let w = (BASE_W * k).round() as i32;
     let h = (BASE_H * k).round() as i32;
@@ -3307,6 +4099,7 @@ fn render_page_with(page: usize, scale: f32, settings: &Settings) -> Bitmap {
             p,
             "",
             settings,
+            usage,
             0.0,
             version::available(),
         );
@@ -3318,7 +4111,8 @@ fn render_page_with(page: usize, scale: f32, settings: &Settings) -> Bitmap {
             page: p,
             query: "",
             settings,
-            consent: &consent,
+            consent,
+            usage,
             startup,
             edit_key_idx,
             hsv,
@@ -3491,6 +4285,9 @@ fn run_action(hwnd: HWND, action: Action) {
         Action::ChangeNotifyAt(i, v) => {
             app::change(|s| s.notify_at[i] = v);
         }
+        Action::ToggleNotifyPace(v) => {
+            app::change(|s| s.notify_pace = v);
+        }
         Action::ToggleCheckUpdates(v) => {
             app::change(|s| s.check_updates = v);
             if v {
@@ -3567,6 +4364,23 @@ fn run_action(hwnd: HWND, action: Action) {
             app::set_consent(c);
             invalidate(hwnd);
         }
+        Action::ToggleNames(v) => {
+            if v {
+                let msg = tr!("{}\n\n¿Permitir?", "{}\n\nAllow?", Consent::notice_names());
+                if !confirm_box(hwnd, &msg, MB_ICONQUESTION) {
+                    invalidate(hwnd);
+                    return;
+                }
+            }
+            let mut c = app::consent();
+            c.names = v;
+            app::set_consent(c);
+            if !v {
+                let cleaned = stored_usage().map(|u| sanitize_usage(u, false));
+                set_usage(cleaned);
+            }
+            invalidate(hwnd);
+        }
         Action::Revoke => {
             let msg = lang::t(
                 "¿Revocar todos los permisos? El widget se cerrará y al abrirlo de nuevo te volverá a preguntar.",
@@ -3598,7 +4412,7 @@ fn run_action(hwnd: HWND, action: Action) {
                 w.query.clear();
                 w.page = p.min(NAV_ITEMS.len() - 1);
                 w.scroll_y = 0.0;
-                if w.page == 2 {
+                if w.page == PAGE_WINDOW {
                     w.startup = Startup::is_enabled();
                 }
                 w.relayout(&settings);
@@ -3962,7 +4776,12 @@ fn handle_escape(hwnd: HWND) {
             .is_some_and(|w| !w.query.is_empty())
     });
     if has_query {
-        let page = UI.with(|cell| cell.borrow().as_ref().map(|w| w.page).unwrap_or(0));
+        let page = UI.with(|cell| {
+            cell.borrow()
+                .as_ref()
+                .map(|w| w.page)
+                .unwrap_or(PAGE_APPEARANCE)
+        });
         run_action(hwnd, Action::ClearSearchAndSelect(page));
     } else {
         run_action(hwnd, Action::CloseWindow);
@@ -4145,11 +4964,13 @@ fn activate_row_key(w: &SettingsWin, id: RowId, settings: &Settings, consent: &C
         RowId::ShowGemini => Action::ToggleShowGemini(!settings.show_gemini),
         RowId::Startup => Action::ToggleStartup(!w.startup),
         RowId::Notify => Action::ToggleNotify(!settings.notify),
+        RowId::NotifyPace => Action::ToggleNotifyPace(!settings.notify_pace),
         RowId::CheckUpdates => Action::ToggleCheckUpdates(!settings.check_updates),
         RowId::Hotkey(i) => Action::StartCapture(i),
         RowId::Account => Action::ToggleAccount(!consent.account),
         RowId::Plan => Action::TogglePlan(!consent.plan),
         RowId::Gemini => Action::ToggleGemini(!consent.gemini),
+        RowId::Names => Action::ToggleNames(!consent.names),
         RowId::Revoke => Action::Revoke,
         _ => Action::None,
     }
@@ -5281,7 +6102,7 @@ mod tests {
     #[test]
     fn render_page_scales_and_scrolls_when_tall() {
         let _token = gfx::Token::start().expect("GDI+ debe iniciar");
-        let bmp = render_page(0, 1.5);
+        let bmp = render_page(PAGE_APPEARANCE, 1.5);
         assert_eq!(bmp.width(), 1380);
         assert_eq!(bmp.height(), 960);
 
@@ -5290,7 +6111,19 @@ mod tests {
         let fonts = Fonts::new(1.0, &settings.font);
         let mut scratch = Bitmap::new(920, 640);
         let canvas = scratch.canvas();
-        let lo = compute_layout(&canvas, &fonts, 1.0, 920.0, 640.0, 0, "a", &settings, 0.0, false);
+        let lo = compute_layout(
+            &canvas,
+            &fonts,
+            1.0,
+            920.0,
+            640.0,
+            PAGE_APPEARANCE,
+            "a",
+            &settings,
+            None,
+            0.0,
+            false,
+        );
         assert!(lo.max_scroll > 0.0);
         assert!(lo.scroll_thumb.is_some());
     }
@@ -5304,7 +6137,17 @@ mod tests {
         let canvas = scratch.canvas();
 
         let with_nv = compute_layout(
-            &canvas, &fonts, 1.0, 920.0, 640.0, 0, "", &settings, 0.0, true,
+            &canvas,
+            &fonts,
+            1.0,
+            920.0,
+            640.0,
+            PAGE_APPEARANCE,
+            "",
+            &settings,
+            None,
+            0.0,
+            true,
         );
         let nv_rect = with_nv
             .hits
@@ -5331,7 +6174,17 @@ mod tests {
         assert_eq!(nv_pos.map(|i| i + 1), close_pos);
 
         let without_nv = compute_layout(
-            &canvas, &fonts, 1.0, 920.0, 640.0, 0, "", &settings, 0.0, false,
+            &canvas,
+            &fonts,
+            1.0,
+            920.0,
+            640.0,
+            PAGE_APPEARANCE,
+            "",
+            &settings,
+            None,
+            0.0,
+            false,
         );
         assert!(!without_nv.hits.iter().any(|&(_, t)| t == HitTarget::NewVersion));
         assert!(!without_nv.tab_order.iter().any(|(id, _)| *id == FocusId::NewVersion));
@@ -5417,20 +6270,62 @@ mod tests {
 
         // Con taskbar = false no aparece ni en Ventana ni al buscar "monitor".
         settings.taskbar = false;
-        let lo_page_off =
-            compute_layout(&canvas, &fonts, 1.0, 920.0, 640.0, 2, "", &settings, 0.0, false);
+        let lo_page_off = compute_layout(
+            &canvas,
+            &fonts,
+            1.0,
+            920.0,
+            640.0,
+            PAGE_WINDOW,
+            "",
+            &settings,
+            None,
+            0.0,
+            false,
+        );
         let lo_search_off = compute_layout(
-            &canvas, &fonts, 1.0, 920.0, 640.0, 0, "monitor", &settings, 0.0, false,
+            &canvas,
+            &fonts,
+            1.0,
+            920.0,
+            640.0,
+            PAGE_APPEARANCE,
+            "monitor",
+            &settings,
+            None,
+            0.0,
+            false,
         );
         assert!(!has_row(&lo_page_off) && !has_hit(&lo_page_off) && !has_tab(&lo_page_off));
         assert!(!has_row(&lo_search_off) && !has_hit(&lo_search_off) && !has_tab(&lo_search_off));
 
         // Con taskbar = true aparece justo tras Taskbar en Ventana y al buscar "monitor".
         settings.taskbar = true;
-        let lo_page_on =
-            compute_layout(&canvas, &fonts, 1.0, 920.0, 640.0, 2, "", &settings, 0.0, false);
+        let lo_page_on = compute_layout(
+            &canvas,
+            &fonts,
+            1.0,
+            920.0,
+            640.0,
+            PAGE_WINDOW,
+            "",
+            &settings,
+            None,
+            0.0,
+            false,
+        );
         let lo_search_on = compute_layout(
-            &canvas, &fonts, 1.0, 920.0, 640.0, 0, "monitor", &settings, 0.0, false,
+            &canvas,
+            &fonts,
+            1.0,
+            920.0,
+            640.0,
+            PAGE_APPEARANCE,
+            "monitor",
+            &settings,
+            None,
+            0.0,
+            false,
         );
         assert!(has_row(&lo_page_on) && has_hit(&lo_page_on) && has_tab(&lo_page_on));
         assert!(has_row(&lo_search_on) && has_hit(&lo_search_on) && has_tab(&lo_search_on));
@@ -5480,7 +6375,17 @@ mod tests {
         let canvas = scratch.canvas();
 
         let lo = compute_layout(
-            &canvas, &fonts, 1.0, 920.0, 640.0, 0, "", &settings, 0.0, false,
+            &canvas,
+            &fonts,
+            1.0,
+            920.0,
+            640.0,
+            PAGE_APPEARANCE,
+            "",
+            &settings,
+            None,
+            0.0,
+            false,
         );
         let rows: Vec<RowId> = lo
             .blocks
@@ -5562,6 +6467,225 @@ mod tests {
     }
 
     #[test]
+    fn fmt_cache_tokens_uses_whole_millions_from_one_million() {
+        assert_eq!(fmt_cache_tokens(1_638_000_000), "1638M");
+        assert_eq!(fmt_cache_tokens(1_000_000), "1M");
+        assert_eq!(fmt_cache_tokens(900_000), util::fmt_tokens(900_000.0));
+        assert_eq!(fmt_cache_tokens(500), util::fmt_tokens(500.0));
+    }
+
+    #[test]
+    fn usage_page_layout_es_de_and_ru_fits_boxes_and_search_has_names_once() {
+        let _token = gfx::Token::start().expect("GDI+ debe iniciar");
+        let settings = Settings::default();
+        let fonts = Fonts::new(1.0, &settings.font);
+        let mut scratch = Bitmap::new(920, 640);
+        let canvas = scratch.canvas();
+        let content_x = px(SIDE_W, 1.0) + px(48.0, 1.0);
+        let row_w = 920.0 - px(SIDE_W, 1.0) - px(96.0, 1.0);
+
+        let demo_on = usage::demo();
+        let mut demo_off = demo_on.clone();
+        demo_off.names = false;
+        demo_off.projects.clear();
+        demo_off.models.clear();
+        demo_off.cost = None;
+        demo_off.unpriced = false;
+
+        let mut no_cache = demo_on.clone();
+        no_cache.cache_read = 0;
+
+        let empty = Usage {
+            days: demo_on
+                .days
+                .iter()
+                .map(|d| usage::Day {
+                    label: d.label.clone(),
+                    claude: 0,
+                    gemini: 0,
+                })
+                .collect(),
+            projects: Vec::new(),
+            models: Vec::new(),
+            claude: 0,
+            gemini: 0,
+            cache_read: 0,
+            cost: None,
+            unpriced: false,
+            names: false,
+        };
+
+        for ui_lang in [Lang::Es, Lang::De, Lang::Ru] {
+            let lo_no_cache = compute_layout_in(
+                &canvas,
+                &fonts,
+                1.0,
+                920.0,
+                640.0,
+                PAGE_USAGE,
+                "",
+                &settings,
+                Some(&no_cache),
+                0.0,
+                false,
+                ui_lang,
+            );
+            for (tag, sample_u) in [
+                ("on", Some(&demo_on)),
+                ("off", Some(&demo_off)),
+                ("none", None),
+                ("empty", Some(&empty)),
+            ] {
+                let lo = compute_layout_in(
+                    &canvas,
+                    &fonts,
+                    1.0,
+                    920.0,
+                    640.0,
+                    PAGE_USAGE,
+                    "",
+                    &settings,
+                    sample_u,
+                    0.0,
+                    false,
+                    ui_lang,
+                );
+                let mut prev_bottom = 0.0f32;
+                for block in &lo.blocks {
+                    let r = match block {
+                        Block::Text { rect, .. }
+                        | Block::Row { rect, .. }
+                        | Block::ColorEditor { rect, .. }
+                        | Block::SwatchStrip { rect, .. }
+                        | Block::Usage { rect, .. } => *rect,
+                    };
+                    assert!(
+                        r.x >= content_x - 0.5 && r.right() <= content_x + row_w + 0.5,
+                        "{:?}/{tag}: bloque fuera de row_w: {:?}",
+                        ui_lang,
+                        r
+                    );
+                    assert!(
+                        r.y >= prev_bottom - 0.5,
+                        "{:?}/{tag}: solapamiento vertical ({} < {})",
+                        ui_lang,
+                        r.y,
+                        prev_bottom
+                    );
+                    prev_bottom = r.bottom();
+                }
+
+                // Comprueba textos recortados/ajustados dentro de su caja.
+                if let Some(u) = sample_u.filter(|u| u.claude + u.gemini > 0) {
+                    let ub = lo
+                        .blocks
+                        .iter()
+                        .find(|b| matches!(b, Block::Usage { .. }))
+                        .expect("debe incluir Block::Usage");
+                    if let Block::Usage {
+                        rect,
+                        legend_inline,
+                        chart_y,
+                        lists_y,
+                        ..
+                    } = ub
+                    {
+                        let summary = usage_summary_text_for(u, ui_lang);
+                        let legend_w = measure_usage_legend(&canvas, &fonts, 1.0);
+                        if *legend_inline && u.claude > 0 && u.gemini > 0 {
+                            let left_w = rect.w - legend_w - px(12.0, 1.0);
+                            let shown = fit_ellipsis(&canvas, &summary, &fonts.row_title, left_w);
+                            assert!(canvas.measure(&shown, &fonts.row_title).0 <= left_w + 0.5);
+                        }
+                        if let Some(ct) = usage_cache_text_for(u, ui_lang) {
+                            let ch = canvas.measure_wrapped(&ct, &fonts.small, rect.w).1;
+                            let title_h = if *legend_inline {
+                                canvas.measure(&summary, &fonts.row_title).1.max(px(18.0, 1.0))
+                            } else {
+                                canvas.measure_wrapped(&summary, &fonts.row_title, rect.w).1
+                            };
+                            assert!(
+                                rect.y + title_h + px(2.0, 1.0) + ch <= *chart_y + 0.5,
+                                "{:?}/{tag}: línea de caché se solapa con el gráfico",
+                                ui_lang
+                            );
+                        }
+                        if tag == "on" {
+                            assert!(
+                                lo.content_h > lo_no_cache.content_h,
+                                "{:?}: caché releída debe reservar alto en el layout",
+                                ui_lang
+                            );
+                        }
+                        let slot_w = rect.w / u.days.len().max(1) as f32;
+                        let max_slot = slot_w - px(4.0, 1.0);
+                        for d in &u.days {
+                            let shown = fit_ellipsis(&canvas, &d.label, &fonts.small, max_slot);
+                            assert!(canvas.measure(&shown, &fonts.small).0 <= max_slot + 0.5);
+                        }
+                        if lists_y.is_some() {
+                            let col_w = ((rect.w - px(32.0, 1.0)) / 2.0).floor();
+                            for it in u.projects.iter().chain(u.models.iter()) {
+                                let vs = usage_item_value(it);
+                                let sv = fit_ellipsis(&canvas, &vs, &fonts.desc, col_w * 0.58);
+                                let vw = canvas.measure(&sv, &fonts.desc).0;
+                                let nm = (col_w - vw - px(8.0, 1.0)).max(px(20.0, 1.0));
+                                let sn = fit_ellipsis(&canvas, &it.label, &fonts.desc, nm);
+                                assert!(vw + px(8.0, 1.0) + canvas.measure(&sn, &fonts.desc).0 <= col_w + 0.5);
+                            }
+                        }
+                    }
+                    let has_names_row = lo
+                        .blocks
+                        .iter()
+                        .any(|b| matches!(b, Block::Row { id: RowId::Names, .. }));
+                    assert_eq!(has_names_row, !u.names, "{:?}/{tag}", ui_lang);
+                }
+            }
+        }
+
+        // Búsqueda incluye RowId::Names una sola vez.
+        let lo_search = compute_layout(
+            &canvas,
+            &fonts,
+            1.0,
+            920.0,
+            640.0,
+            PAGE_APPEARANCE,
+            "costo",
+            &settings,
+            Some(&demo_off),
+            0.0,
+            false,
+        );
+        let names_count = lo_search
+            .blocks
+            .iter()
+            .filter(|b| matches!(b, Block::Row { id: RowId::Names, .. }))
+            .count();
+        assert_eq!(names_count, 1);
+    }
+
+    #[test]
+    fn sanitize_usage_strips_names_and_cost_when_disallowed() {
+        let mut src = usage::demo();
+        src.unpriced = true;
+        let kept = sanitize_usage(src.clone(), true);
+        assert_eq!(kept, src);
+
+        let cleaned = sanitize_usage(src.clone(), false);
+        assert_eq!(cleaned.days, src.days);
+        assert_eq!(cleaned.claude, src.claude);
+        assert_eq!(cleaned.gemini, src.gemini);
+        assert_eq!(cleaned.cache_read, src.cache_read);
+        assert!(cleaned.projects.is_empty());
+        assert!(cleaned.models.is_empty());
+        assert_eq!(cleaned.cost, None);
+        assert!(!cleaned.unpriced);
+        assert!(!cleaned.names);
+    }
+
+    #[test]
     #[ignore]
     fn capture_pages_to_png() {
         let _token = gfx::Token::start().expect("GDI+ debe iniciar");
@@ -5582,22 +6706,58 @@ mod tests {
         let out_dir = PathBuf::from("target/settings-captures").join(format!("{}-{}", tag, mode));
         let mut s = Settings::default();
         s.set_mode(mode);
-        let names = ["apariencia", "colores", "ventana", "avisos", "atajos", "permisos"];
+        let demo_on = usage::demo();
+        let mut demo_off = demo_on.clone();
+        demo_off.names = false;
+        demo_off.projects.clear();
+        demo_off.models.clear();
+        demo_off.cost = None;
+        demo_off.unpriced = false;
+        let consent_on = Consent {
+            usage: true,
+            account: true,
+            plan: true,
+            gemini: true,
+            names: true,
+        };
+        let consent_off = Consent {
+            usage: true,
+            account: true,
+            plan: true,
+            gemini: true,
+            names: false,
+        };
+        let names = [
+            "uso",
+            "apariencia",
+            "colores",
+            "ventana",
+            "avisos",
+            "atajos",
+            "permisos",
+        ];
         for (i, name) in names.iter().enumerate() {
-            let bmp = render_page_with(i, 1.0, &s);
+            let bmp = render_page_full(i, 1.0, &s, &consent_on, Some(&demo_on));
             assert_eq!(bmp.width(), 920);
             assert_eq!(bmp.height(), 640);
             bmp.save_png(&out_dir.join(format!("{}_{}.png", i, name)))
                 .expect("guardar PNG");
         }
+        let bmp_sin = render_page_full(PAGE_USAGE, 1.0, &s, &consent_off, Some(&demo_off));
+        assert_eq!(bmp_sin.width(), 920);
+        assert_eq!(bmp_sin.height(), 640);
+        bmp_sin
+            .save_png(&out_dir.join("0_uso_sin_permiso.png"))
+            .expect("guardar PNG");
+
         let mut s_tira = s.clone();
         s_tira.taskbar = true;
         s_tira.keep_floating = true;
-        let bmp_tira = render_page_with(2, 1.0, &s_tira);
+        let bmp_tira = render_page_full(PAGE_WINDOW, 1.0, &s_tira, &consent_on, Some(&demo_on));
         assert_eq!(bmp_tira.width(), 920);
         assert_eq!(bmp_tira.height(), 640);
         bmp_tira
-            .save_png(&out_dir.join("2_ventana_tira.png"))
+            .save_png(&out_dir.join("3_ventana_tira.png"))
             .expect("guardar PNG");
     }
 
@@ -5619,14 +6779,26 @@ mod tests {
         let mut total_ms = 0.0f64;
         let mut frames = 0usize;
 
-        // Página 0: estilo, hover y pestaña lateral en movimiento.
+        // Página Apariencia: estilo, hover y pestaña lateral en movimiento.
         let mut settings = Settings::default();
         let fonts = Fonts::new(k, &settings.font);
         let hsv = gfx::to_hsv(color_or(&settings, COLOR_KEYS[1]));
         let mut bmp = Bitmap::new(w, h);
         let layout0 = {
             let canvas = bmp.canvas();
-            compute_layout(&canvas, &fonts, k, w as f32, h as f32, 0, "", &settings, 0.0, false)
+            compute_layout(
+                &canvas,
+                &fonts,
+                k,
+                w as f32,
+                h as f32,
+                PAGE_APPEARANCE,
+                "",
+                &settings,
+                None,
+                0.0,
+                false,
+            )
         };
         let base0 = Instant::now();
         let mut an0 = Anims::new();
@@ -5638,10 +6810,11 @@ mod tests {
                 fonts: &fonts,
                 palette: Palette::from_settings(&settings),
                 scale: k,
-                page: 1,
+                page: PAGE_COLORS,
                 query: "",
                 settings: &settings,
                 consent: &consent,
+                usage: None,
                 startup: false,
                 edit_key_idx: 1,
                 hsv,
@@ -5668,10 +6841,11 @@ mod tests {
                     fonts: &fonts,
                     palette: Palette::from_settings(&settings),
                     scale: k,
-                    page: 0,
+                    page: PAGE_APPEARANCE,
                     query: "",
                     settings: &settings,
                     consent: &consent,
+                    usage: None,
                     startup: false,
                     edit_key_idx: 1,
                     hsv,
@@ -5695,12 +6869,24 @@ mod tests {
                 .expect("guardar PNG");
         }
 
-        // Página 2: interruptor cambiando de estado.
+        // Página Ventana: interruptor cambiando de estado.
         let mut settings2 = Settings::default();
         settings2.taskbar = false;
         let layout2 = {
             let canvas = bmp.canvas();
-            compute_layout(&canvas, &fonts, k, w as f32, h as f32, 2, "", &settings2, 0.0, false)
+            compute_layout(
+                &canvas,
+                &fonts,
+                k,
+                w as f32,
+                h as f32,
+                PAGE_WINDOW,
+                "",
+                &settings2,
+                None,
+                0.0,
+                false,
+            )
         };
         let base2 = Instant::now();
         let mut an2 = Anims::new();
@@ -5711,10 +6897,11 @@ mod tests {
                 fonts: &fonts,
                 palette: Palette::from_settings(&settings2),
                 scale: k,
-                page: 2,
+                page: PAGE_WINDOW,
                 query: "",
                 settings: &settings2,
                 consent: &consent,
+                usage: None,
                 startup: false,
                 edit_key_idx: 1,
                 hsv,
@@ -5741,10 +6928,11 @@ mod tests {
                     fonts: &fonts,
                     palette: Palette::from_settings(&settings2),
                     scale: k,
-                    page: 2,
+                    page: PAGE_WINDOW,
                     query: "",
                     settings: &settings2,
                     consent: &consent,
+                    usage: None,
                     startup: false,
                     edit_key_idx: 1,
                     hsv,

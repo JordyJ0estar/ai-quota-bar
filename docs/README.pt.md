@@ -13,7 +13,8 @@ Escrito em Rust. Nasceu do widget em C# [`tokens-claude-code`](https://github.co
 - **Faixa na barra de tarefas:** uma linha por IA, com o tempo até o reinício de 5 horas e a porcentagem usada dos limites de 5 horas e semanal. Sem permissão para os limites do Claude, mostra os tokens de hoje e da semana.
 - **Painel em outro monitor:** o widget flutuante lembra onde você o deixou, inclusive o monitor. Se esse monitor for desconectado, ele vai para a tela principal e volta ao lugar quando reconectado. Em Configurações › Janela é possível mantê-lo visível junto com a faixa.
 - **Cartão ao passar o mouse:** mostra também a estimativa de tokens restantes, o horário de reinício, os tokens usados hoje e o contexto da última resposta. Um clique o mantém aberto.
-- **Alertas:** uma notificação do Windows quando um limite passa de 80% e outra em 95%, mais uma quando essa cota é renovada. As porcentagens podem ser alteradas em Configurações › Alertas, onde também podem ser desativadas.
+- **Alertas:** uma notificação do Windows quando um limite passa de 80% e outra em 95%, mais uma quando essa cota é renovada. As porcentagens podem ser alteradas em Configurações › Alertas, onde também podem ser desativadas. Outro alerta, uma vez por janela de 5 horas, chega se nesse ritmo a cota acabaria antes de se renovar, com o horário estimado.
+- **Uso:** em Configurações › Uso, os tokens novos de cada IA nos últimos 7 dias, com o cache relido à parte. Se você ativar a permissão “Nomes de projeto e modelo”, também o detalhamento por projeto e por modelo e um custo estimado com preços de API: com uma assinatura você não paga esse valor.
 - **Atalhos de teclado:** mostrar ou ocultar o widget, atualizar, abrir Configurações, mostrar na barra de tarefas e fixar sobre outras janelas, de qualquer programa. Vêm vazios e são definidos em Configurações › Atalhos.
 - **Idiomas:** a interface está disponível em 9 idiomas (espanhol, inglês, chinês simplificado, hindi, português, francês, russo, alemão e japonês). Segue o idioma do Windows e pode ser alterado em Configurações › Aparência.
 - **Modo claro e escuro:** a janela de Configurações segue o modo do Windows, ou você escolhe em Configurações › Aparência. O widget e seu menu usam o tema que você escolher, seja qual for o modo.
@@ -73,6 +74,7 @@ Cada fonte é ativada com uma permissão, pedida ao abrir e alterada em Configur
 | Limites do Claude | `api.anthropic.com`, usando a sessão do Claude Code. O token é usado na memória e não é salvo. |
 | Limites do Gemini | `agy usage`, da CLI do Antigravity. |
 | Tokens do Gemini | Bancos de dados locais do Antigravity. Apenas contadores e datas/horários são lidos. |
+| Nomes de projeto e modelo | Os mesmos registros locais do Claude Code e do Antigravity. Desativado até você ativar. Só o nome da pasta é guardado, não o caminho, e ele não sai do seu PC. |
 | Nova versão | `api.github.com`, uma vez por dia. Não envia dados seus; o GitHub vê seu IP, como qualquer site. |
 
 A verificação de nova versão é a única que não pede permissão ao abrir: vem ativada e pode ser desativada em Configurações › Alertas.

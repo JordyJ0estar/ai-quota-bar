@@ -152,6 +152,7 @@ pub struct Settings {
     pub show_gemini: bool,
     pub notify: bool,
     pub notify_at: [u8; 2],
+    pub notify_pace: bool,
     pub check_updates: bool,
     pub hotkeys: [Option<Hotkey>; hotkeys::COUNT],
     pub colors: HashMap<String, String>,
@@ -178,6 +179,7 @@ impl Default for Settings {
             show_gemini: true,
             notify: true,
             notify_at: [80, 95],
+            notify_pace: true,
             check_updates: true,
             hotkeys: [None; hotkeys::COUNT],
             colors: HashMap::new(),
@@ -327,6 +329,9 @@ impl Settings {
                 }
             }
         }
+        if let Some(b) = obj.get("notifyPace").and_then(|v| v.as_bool()) {
+            s.notify_pace = b;
+        }
         if let Some(b) = obj.get("checkUpdates").and_then(|v| v.as_bool()) {
             s.check_updates = b;
         }
@@ -424,6 +429,7 @@ impl Settings {
             "notifyAt".to_string(),
             Value::Array(self.notify_at.iter().map(|&n| Value::from(n)).collect()),
         );
+        m.insert("notifyPace".to_string(), Value::Bool(self.notify_pace));
         m.insert("checkUpdates".to_string(), Value::Bool(self.check_updates));
         let mut hk_map = Map::new();
         for (&k, hk) in hotkeys::JSON_KEYS.iter().zip(self.hotkeys.iter()) {
@@ -496,6 +502,7 @@ pub struct Consent {
     pub account: bool,
     pub plan: bool,
     pub gemini: bool,
+    pub names: bool,
 }
 
 impl Consent {
@@ -530,6 +537,13 @@ impl Consent {
         )
     }
 
+    pub fn notice_names() -> &'static str {
+        lang::t(
+            "Leer también el nombre de la carpeta de cada proyecto y el nombre del modelo en los registros locales de Claude Code y Antigravity, para repartir el gasto y estimar su costo. Se guardan solo en este PC, nada se envía a internet y el contenido de tus conversaciones se sigue descartando.",
+            "Also read each project's folder name and the model name from the local Claude Code and Antigravity logs, to break down usage and estimate its cost. They are kept only on this PC, nothing is sent to the internet, and conversation content is still discarded.",
+        )
+    }
+
     pub fn load(paths: &Paths) -> Self {
         let mut c = Self::default();
         let text = match fs::read_to_string(paths.file("consent.json")) {
@@ -544,6 +558,7 @@ impl Consent {
         c.account = obj.get("account").and_then(|v| v.as_bool()) == Some(true);
         c.plan = obj.get("plan").and_then(|v| v.as_bool()) == Some(true);
         c.gemini = obj.get("gemini").and_then(|v| v.as_bool()) == Some(true);
+        c.names = obj.get("names").and_then(|v| v.as_bool()) == Some(true);
         c
     }
 
@@ -553,6 +568,7 @@ impl Consent {
         m.insert("account".to_string(), Value::Bool(self.account));
         m.insert("plan".to_string(), Value::Bool(self.plan));
         m.insert("gemini".to_string(), Value::Bool(self.gemini));
+        m.insert("names".to_string(), Value::Bool(self.names));
         m.insert("at".to_string(), Value::String(format_iso_utc(now_ms())));
         let bytes = serde_json::to_vec(&Value::Object(m))
             .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
@@ -758,11 +774,13 @@ mod tests {
         let mut s = Settings::default();
         assert!(s.notify);
         assert_eq!(s.notify_at, [80, 95]);
+        assert!(s.notify_pace);
         assert!(s.check_updates);
         assert_eq!(s.hotkeys, [None; hotkeys::COUNT]);
 
         s.notify = false;
         s.notify_at = [70, 90];
+        s.notify_pace = false;
         s.check_updates = false;
         s.hotkeys = [
             Hotkey::parse("Ctrl+Alt+F9"),
@@ -775,6 +793,7 @@ mod tests {
         let loaded = Settings::load(&file);
         assert!(!loaded.notify);
         assert_eq!(loaded.notify_at, [70, 90]);
+        assert!(!loaded.notify_pace);
         assert!(!loaded.check_updates);
         assert_eq!(loaded.hotkeys, s.hotkeys);
 
@@ -790,11 +809,18 @@ mod tests {
             [None, None, Hotkey::parse("Mayús+F9"), None, None]
         );
 
-        // Un nivel inválido mantiene su defecto sin descartar el otro.
+        // Un nivel inválido mantiene su defecto sin descartar el otro; notifyPace ausente cae a true.
         fs::write(&file, r#"{"notify": true, "notifyAt": [45, 85]}"#).unwrap();
         let partial = Settings::load(&file);
         assert!(partial.notify);
         assert_eq!(partial.notify_at, [80, 85]);
+        assert!(partial.notify_pace);
+
+        // Valores inválidos para notifyPace vuelven al defecto (true).
+        for bad in [r#"{"notifyPace": "no"}"#, r#"{"notifyPace": 0}"#, r#"{"notifyPace": null}"#] {
+            fs::write(&file, bad).unwrap();
+            assert!(Settings::load(&file).notify_pace);
+        }
 
         // Valores fuera de rango, no múltiplos de 5 o largo distinto vuelven al defecto.
         for bad in [
@@ -1055,6 +1081,49 @@ mod tests {
         assert_eq!(custom.colors.get("bar").map(String::as_str), Some("#445566"));
 
         let _ = fs::remove_file(&file);
+    }
+
+    #[test]
+    fn consent_round_trip_and_missing_names_defaults_false() {
+        let dir = std::env::temp_dir().join("aqb-consent-names-test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let paths = Paths {
+            conf: dir.clone(),
+            legacy_csharp_conf: dir.clone(),
+            legacy_main_conf: dir.clone(),
+            claude_dir: dir.clone(),
+            claude_json: dir.join(".claude.json"),
+            gemini_root: dir.clone(),
+            gemini_dirs: Vec::new(),
+        };
+
+        assert!(!Consent::default().names);
+        assert!(!Consent::load(&paths).names);
+
+        // Archivo previo sin clave "names" -> false.
+        fs::write(
+            paths.file("consent.json"),
+            r#"{"usage":true,"account":true,"plan":false,"gemini":true}"#,
+        )
+        .unwrap();
+        let legacy = Consent::load(&paths);
+        assert!(legacy.usage && legacy.account && !legacy.plan && legacy.gemini && !legacy.names);
+
+        // Guardado y recarga con names = true y names = false.
+        let mut c = legacy;
+        c.names = true;
+        c.save(&paths).unwrap();
+        let loaded = Consent::load(&paths);
+        assert!(loaded.names && loaded.usage && loaded.gemini);
+
+        c.names = false;
+        c.save(&paths).unwrap();
+        assert!(!Consent::load(&paths).names);
+
+        Consent::revoke(&paths);
+        assert!(!paths.file("consent.json").exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

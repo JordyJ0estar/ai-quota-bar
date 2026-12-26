@@ -13,7 +13,8 @@ Escrito en Rust. Nació del widget en C# [`tokens-claude-code`](https://github.c
 - **Tira en la barra de tareas:** una línea por IA, con el tiempo hasta el reinicio de 5 horas y el porcentaje usado de los límites de 5 horas y semanal. Sin permiso para los límites de Claude, muestra sus tokens de hoy y de la semana.
 - **Panel en otro monitor:** el widget flotante recuerda dónde lo dejaste, incluido el monitor. Si ese monitor se desconecta, pasa a la pantalla principal y vuelve a su sitio al reconectarlo. En Ajustes › Ventana se puede ver a la vez que la tira.
 - **Tarjeta al pasar el mouse:** además, tokens que quedan (estimados), hora de reinicio, tokens de hoy y contexto de la última respuesta. Un clic la deja abierta.
-- **Avisos:** una notificación de Windows cuando un límite pasa el 80 % y otra al 95 %, y una más cuando ese cupo se renueva. Los porcentajes se cambian en Ajustes › Avisos, donde también se apagan.
+- **Avisos:** una notificación de Windows cuando un límite pasa el 80 % y otra al 95 %, y una más cuando ese cupo se renueva. Los porcentajes se cambian en Ajustes › Avisos, donde también se apagan. Otro aviso, una vez por ventana de 5 horas, llega si a este ritmo el cupo se acabaría antes de renovarse, con la hora estimada.
+- **Uso:** en Ajustes › Uso, los tokens nuevos de los últimos 7 días de cada IA, con la caché releída aparte. Si activas el permiso «Nombres de proyecto y modelo», también el reparto por proyecto y por modelo y un costo estimado con precios de API: con una suscripción no pagas ese monto.
 - **Atajos de teclado:** mostrar u ocultar el widget, actualizar, abrir Ajustes, mostrar en la barra de tareas y fijar sobre otras ventanas, desde cualquier programa. Vienen vacíos: se asignan en Ajustes › Atajos.
 - **Idiomas:** la interfaz está disponible en 9 idiomas (español, inglés, chino simplificado, hindi, portugués, francés, ruso, alemán y japonés). Sigue el idioma de Windows y se cambia en Ajustes › Apariencia.
 - **Modo claro y oscuro:** la ventana de Ajustes sigue el modo de Windows, o lo eliges tú en Ajustes › Apariencia. El widget y su menú usan el tema que elijas, sin depender del modo.
@@ -73,6 +74,7 @@ Cada fuente se activa con un permiso, que se pide al abrir y se cambia en Ajuste
 | Límites de Claude | `api.anthropic.com`, con la sesión de Claude Code. El token se usa en memoria y no se guarda. |
 | Límites de Gemini | `agy usage`, de la CLI de Antigravity. |
 | Tokens de Gemini | Bases locales de Antigravity. Solo se leen contadores y fechas. |
+| Nombres de proyecto y modelo | Los mismos registros locales de Claude Code y Antigravity. Apagado hasta que lo actives. Solo se guarda el nombre de la carpeta, no la ruta, y no sale de tu PC. |
 | Versión nueva | `api.github.com`, una vez al día. No envía datos tuyos; GitHub ve tu IP, como cualquier web. |
 
 La consulta de versión nueva es la única que no pide permiso al abrir: viene activada y se apaga en Ajustes › Avisos.
@@ -98,13 +100,13 @@ Para instalar desde el código, con [Rust](https://rustup.rs), abre `instalar.cm
 
 Se hace a mano: el flujo de `.github/workflows/version.yml` no arranca mientras GitHub Actions esté bloqueado en la cuenta.
 
-1. Cambia la versión en `Cargo.toml` y `app.manifest`, y compila para actualizar `Cargo.lock`.
+1. Revisa los precios de API en `src/usage.rs` (y el mes que dice la nota de Ajustes › Uso). Cambia la versión en `Cargo.toml` y `app.manifest`, y compila para actualizar `Cargo.lock`.
 2. Prueba, compila y arma el zip con su SHA-256:
 
    ```powershell
    cargo test --locked
    cargo build --release --locked
-   $d = 'target\publicar\v1.0.0'
+   $d = 'target\publicar\v1.1.0'
    New-Item -ItemType Directory "$d\AIQuotaBar" | Out-Null
    Copy-Item target\release\AIQuotaBar.exe, instalar.cmd, instalar.ps1 "$d\AIQuotaBar"
    Compress-Archive "$d\AIQuotaBar" "$d\AIQuotaBar.zip"
@@ -112,7 +114,7 @@ Se hace a mano: el flujo de `.github/workflows/version.yml` no arranca mientras 
    "$h  AIQuotaBar.zip" | Set-Content "$d\AIQuotaBar.zip.sha256" -Encoding ascii
    ```
 
-3. Guarda el cambio y sube la etiqueta: `git tag v1.0.0` y `git push origin main v1.0.0`.
+3. Guarda el cambio y sube la etiqueta: `git tag v1.1.0` y `git push origin main v1.1.0`.
 4. En GitHub › Releases, crea la versión con esa etiqueta, sube `AIQuotaBar.zip` y `AIQuotaBar.zip.sha256`, y márcala como la última.
 
 No cambies los nombres de esos dos archivos: los enlaces de descarga y `obtener.ps1` dependen de ellos.

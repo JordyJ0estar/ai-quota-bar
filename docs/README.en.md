@@ -13,7 +13,8 @@ Written in Rust. Started from the C# widget [`tokens-claude-code`](https://githu
 - **Taskbar strip:** one line per AI, with the time until the 5-hour reset and the percentage used of the 5-hour and weekly limits. Without permission for Claude limits, it shows today's and this week's tokens instead.
 - **Panel on another monitor:** the floating widget remembers where you left it, including which monitor. If that monitor is disconnected, it moves to the main screen and returns when reconnected. In Settings › Window you can keep it visible alongside the strip.
 - **Card on hover:** also shows estimated tokens left, reset time, tokens used today, and context of the last reply. Click to keep it open.
-- **Alerts:** a Windows notification when a limit passes 80% and another at 95%, plus one more when that quota renews. Percentages can be changed or turned off in Settings › Alerts.
+- **Alerts:** a Windows notification when a limit passes 80% and another at 95%, plus one more when that quota renews. Percentages can be changed or turned off in Settings › Alerts. Another alert, once per 5-hour window, arrives if at the current pace the quota would run out before it renews, with the estimated time.
+- **Usage:** in Settings › Usage, each AI's new tokens for the last 7 days, with re-read cache shown apart. If you turn on the "Project and model names" permission, also the breakdown by project and by model and an estimated cost at API prices: with a subscription you do not pay that amount.
 - **Keyboard shortcuts:** show or hide the widget, refresh, open Settings, show on taskbar, and pin on top of other windows from any app. They start empty and are assigned in Settings › Shortcuts.
 - **Languages:** the interface is available in 9 languages (Spanish, English, Simplified Chinese, Hindi, Portuguese, French, Russian, German, and Japanese). It follows your Windows language and can be changed in Settings › Appearance.
 - **Light and dark mode:** the Settings window follows the Windows mode, or you pick one in Settings › Appearance. The widget and its menu use the theme you choose, whatever the mode.
@@ -73,6 +74,7 @@ Each source is enabled with a permission, requested when you first open the app 
 | Claude limits | `api.anthropic.com`, using the Claude Code session. The token is used in memory and is not saved. |
 | Gemini limits | `agy usage`, from the Antigravity CLI. |
 | Gemini tokens | Local Antigravity databases. Only counters and timestamps are read. |
+| Project and model names | The same local Claude Code and Antigravity logs. Off until you turn it on. Only the folder name is kept, not the path, and it never leaves your PC. |
 | New version | `api.github.com`, once a day. Sends no data of yours; GitHub sees your IP, like any website. |
 
 The new-version check is the only one that does not ask for permission on launch: it is on by default and can be turned off in Settings › Alerts.
@@ -104,7 +106,7 @@ Done manually: the `.github/workflows/version.yml` workflow does not run while G
    ```powershell
    cargo test --locked
    cargo build --release --locked
-   $d = 'target\publicar\v1.0.0'
+   $d = 'target\publicar\v1.1.0'
    New-Item -ItemType Directory "$d\AIQuotaBar" | Out-Null
    Copy-Item target\release\AIQuotaBar.exe, instalar.cmd, instalar.ps1 "$d\AIQuotaBar"
    Compress-Archive "$d\AIQuotaBar" "$d\AIQuotaBar.zip"
@@ -112,7 +114,7 @@ Done manually: the `.github/workflows/version.yml` workflow does not run while G
    "$h  AIQuotaBar.zip" | Set-Content "$d\AIQuotaBar.zip.sha256" -Encoding ascii
    ```
 
-3. Commit the change and push the tag: `git tag v1.0.0` and `git push origin main v1.0.0`.
+3. Commit the change and push the tag: `git tag v1.1.0` and `git push origin main v1.1.0`.
 4. In GitHub › Releases, create the release with that tag, upload `AIQuotaBar.zip` and `AIQuotaBar.zip.sha256`, and mark it as the latest release.
 
 Do not rename those two files: the download links and `obtener.ps1` depend on their names.

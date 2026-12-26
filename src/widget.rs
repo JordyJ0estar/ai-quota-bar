@@ -49,13 +49,13 @@ use crate::hotkeys;
 use crate::lang;
 use crate::menu::{self, PopupAnchor};
 use crate::model::{Level, Quota, Row, View};
-use crate::notices::{self, SeenMap};
+use crate::notices::{self, Pace, SeenMap};
 use crate::place;
 use crate::plan::NeedsSession;
 use crate::settings_ui;
 use crate::strip;
 use crate::tray::{self, MenuAction, Tray, APP_NAME, WM_APP_TRAY};
-use crate::util::{self, now_ms, wide_str};
+use crate::util::{self, now_ms, wide_str, LocalTz};
 
 pub const WM_APP_VIEW: u32 = WM_APP + 1;
 pub const WM_APP_BENCH: u32 = WM_APP + 3;
@@ -227,6 +227,7 @@ thread_local! {
     static NOTICE_ON: Cell<bool> = const { Cell::new(false) };
     static PLACING: Cell<bool> = const { Cell::new(false) };
     static SEEN: RefCell<Option<SeenMap>> = const { RefCell::new(None) };
+    static PACE: RefCell<Pace> = RefCell::new(Pace::default());
 }
 
 /// Crea la ventana del widget, la bandeja y la tira según los ajustes iniciales.
@@ -435,6 +436,9 @@ pub fn refilter_view() {
 }
 
 pub fn set_view(mut view: View) {
+    if let Some(usage) = view.usage.take() {
+        settings_ui::set_usage(Some(usage));
+    }
     // Una vista atrasada sin ninguna IA visible no reemplaza a la actual.
     let has_view = WIDGET.with(|w| w.borrow().as_ref().is_some_and(|st| st.view.is_some()));
     if !app::is_bench() && !view.keep(crate::show_now()) && has_view {
@@ -832,15 +836,37 @@ fn check_notices(quotas: &[Quota]) {
     };
     let mut next = prev.clone();
     let s = app::settings();
-    let watched = |id: &str| {
-        s.notify
-            && if id.starts_with("claude") {
-                s.show_claude
-            } else {
-                s.show_gemini
-            }
+    let show_for = |id: &str| {
+        if id.starts_with("claude") {
+            s.show_claude
+        } else {
+            s.show_gemini
+        }
     };
-    let lines = notices::evaluate(&mut next, quotas, watched, s.notify_at, now_ms());
+    let now = now_ms();
+    let mut lines = notices::evaluate(
+        &mut next,
+        quotas,
+        |id| s.notify && show_for(id),
+        s.notify_at,
+        now,
+    );
+    let tz = LocalTz::current();
+    let clock = |ms: i64| {
+        let t = tz.utc_ms_to_local(ms);
+        format!("{:02}:{:02}", t.hour, t.minute)
+    };
+    let pace_lines = PACE.with(|p| {
+        notices::evaluate_pace(
+            &mut p.borrow_mut(),
+            &mut next,
+            quotas,
+            |id| s.notify_pace && show_for(id),
+            now,
+            clock,
+        )
+    });
+    lines.extend(pace_lines);
     if lines.is_empty() {
         if next != prev {
             SEEN.with(|c| *c.borrow_mut() = Some(next.clone()));
@@ -2341,7 +2367,9 @@ unsafe extern "system" fn widget_wnd_proc(
             if lparam != 0 {
                 let mut view = *Box::from_raw(lparam as *mut View);
                 let quotas = std::mem::take(&mut view.quotas);
+                let usage = view.usage.take();
                 set_view(view);
+                settings_ui::set_usage(usage);
                 if !app::is_bench() {
                     check_notices(&quotas);
                 }
@@ -2851,6 +2879,7 @@ mod tests {
             tray: "Claude 50%".to_string(),
             strip: Vec::new(),
             quotas: Vec::new(),
+            usage: None,
         };
 
         let mut hits = Vec::new();
@@ -2919,6 +2948,7 @@ mod tests {
             tray: "Claude 59%".to_string(),
             strip: Vec::new(),
             quotas: Vec::new(),
+            usage: None,
         };
         let mut hits = Vec::new();
         let (w_wide, h_wide) =
@@ -2951,6 +2981,7 @@ mod tests {
             tray: "Hoy 10M".to_string(),
             strip: Vec::new(),
             quotas: Vec::new(),
+            usage: None,
         };
         let (w_nar, h_nar) = layout_and_draw(
             None,

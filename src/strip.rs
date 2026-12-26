@@ -1258,6 +1258,7 @@ mod tests {
                 },
             ],
             quotas: Vec::new(),
+            usage: None,
         };
         let bmp = render_offscreen(&view, true, Color::from_hex("#202020").unwrap(), 1.0);
         assert!(bmp.width() > 100 && bmp.height() == 48);

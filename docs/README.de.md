@@ -13,7 +13,8 @@ In Rust geschrieben. Entstanden aus dem C#-Widget [`tokens-claude-code`](https:/
 - **Streifen auf der Taskleiste:** eine Zeile pro KI, mit der Zeit bis zum 5-Stunden-Reset und dem genutzten Prozentsatz des 5-Stunden- und Wochenlimits. Ohne Berechtigung für die Claude-Limits zeigt es stattdessen die Claude-Tokens von heute und dieser Woche.
 - **Panel auf einem anderen Monitor:** das schwebende Widget merkt sich, wo du es gelassen hast, inklusive Monitor. Wird dieser Monitor getrennt, wechselt es auf den Hauptbildschirm und kehrt beim erneuten Anschließen zurück. Unter Einstellungen › Fenster lässt es sich gleichzeitig mit dem Streifen anzeigen.
 - **Karte beim Darüberfahren:** zeigt zusätzlich geschätzte verbleibende Tokens, Reset-Uhrzeit, heutige Tokens und den Kontext der letzten Antwort. Ein Klick hält sie offen.
-- **Hinweise:** eine Windows-Benachrichtigung, wenn ein Limit 80 % überschreitet, eine weitere bei 95 % und noch eine, wenn das Kontingent erneuert wird. Die Prozentwerte lassen sich unter Einstellungen › Hinweise anpassen oder abschalten.
+- **Hinweise:** eine Windows-Benachrichtigung, wenn ein Limit 80 % überschreitet, eine weitere bei 95 % und noch eine, wenn das Kontingent erneuert wird. Die Prozentwerte lassen sich unter Einstellungen › Hinweise anpassen oder abschalten. Ein weiterer Hinweis kommt einmal pro 5-Stunden-Fenster, wenn das Kontingent beim aktuellen Tempo vor der Erneuerung aufgebraucht wäre, mit der geschätzten Uhrzeit.
+- **Nutzung:** unter Einstellungen › Nutzung die neuen Tokens jeder KI der letzten 7 Tage, der erneut gelesene Cache getrennt. Mit der Berechtigung „Projekt- und Modellnamen“ auch die Aufteilung nach Projekt und Modell sowie geschätzte Kosten zu API-Preisen: Mit einem Abo zahlst du diesen Betrag nicht.
 - **Tastenkürzel:** Widget anzeigen oder ausblenden, aktualisieren, Einstellungen öffnen, auf der Taskleiste anzeigen und über anderen Fenstern anheften – aus jedem Programm heraus. Sie sind anfangs leer und werden unter Einstellungen › Tastenkürzel festgelegt.
 - **Sprachen:** die Oberfläche ist in 9 Sprachen verfügbar (Spanisch, Englisch, Chinesisch vereinfacht, Hindi, Portugiesisch, Französisch, Russisch, Deutsch und Japanisch). Sie folgt deiner Windows-Sprache und lässt sich unter Einstellungen › Darstellung ändern.
 - **Heller und dunkler Modus:** Das Einstellungsfenster folgt dem Windows-Modus, oder du wählst ihn unter Einstellungen › Darstellung. Widget und Menü verwenden das gewählte Design, unabhängig vom Modus.
@@ -73,6 +74,7 @@ Jede Quelle wird über eine Berechtigung aktiviert, die beim ersten Öffnen abge
 | Claude-Limits | `api.anthropic.com`, über die Sitzung von Claude Code. Das Token wird nur im Arbeitsspeicher verwendet und nicht gespeichert. |
 | Gemini-Limits | `agy usage`, aus der Antigravity-CLI. |
 | Gemini-Tokens | Lokale Datenbanken von Antigravity. Es werden nur Zähler und Zeitstempel gelesen. |
+| Projekt- und Modellnamen | Dieselben lokalen Protokolle von Claude Code und Antigravity. Aus, bis du es aktivierst. Es wird nur der Ordnername gespeichert, nicht der Pfad, und er verlässt deinen PC nicht. |
 | Neue Version | `api.github.com`, einmal täglich. Sendet keine persönlichen Daten; GitHub sieht deine IP, wie jede Website. |
 
 Die Prüfung auf neue Versionen fragt als Einzige beim Öffnen nicht nach einer Berechtigung: Sie ist standardmäßig aktiv und lässt sich unter Einstellungen › Hinweise ausschalten.

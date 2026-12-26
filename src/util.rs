@@ -6,6 +6,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use windows_sys::Win32::Foundation::SYSTEMTIME;
@@ -23,19 +24,21 @@ use windows_sys::Win32::System::Time::{
 use crate::gfx::Color;
 use crate::lang::{self, tx, Lang, Txt};
 
-/// Una respuesta del modelo: hora (ms UTC), sesión, clave de deduplicación y [input, output, cacheW, cacheR].
+/// Una respuesta del modelo: hora (ms UTC), sesión, clave de deduplicación, [input, output, cacheW, cacheR], proyecto, modelo y cacheW de 1 h.
 #[derive(Clone, Debug)]
 pub struct Rec {
     pub t: i64,
     pub s: Option<String>,
     pub k: Option<String>,
     pub u: [i64; 4],
+    pub p: Option<Arc<str>>,
+    pub m: Option<Arc<str>>,
+    pub h: i64,
 }
 
-pub fn sum_tokens(u: &[i64; 4]) -> i64 {
-    u[0].saturating_add(u[1])
-        .saturating_add(u[2])
-        .saturating_add(u[3])
+/// Tokens nuevos: entrada, salida y escritura de caché (excluye caché releída).
+pub fn new_tokens(u: &[i64; 4]) -> i64 {
+    u[0].saturating_add(u[1]).saturating_add(u[2])
 }
 
 pub fn now_ms() -> i64 {
@@ -311,7 +314,7 @@ impl LocalDateTime {
         format!("{:04}-{:02}-{:02}", y, m, d)
     }
 
-    pub fn ddd_hhmm_for(&self, lang: Lang) -> String {
+    pub fn weekday_short_for(day_of_week: u32, lang: Lang) -> &'static str {
         const DAYS: [Txt; 7] = [
             tx("dom", "Sun"),
             tx("lun", "Mon"),
@@ -321,8 +324,17 @@ impl LocalDateTime {
             tx("vie", "Fri"),
             tx("sáb", "Sat"),
         ];
-        let txt = DAYS.get(self.day_of_week as usize).copied().unwrap_or(DAYS[0]);
-        format!("{} {:02}:{:02}", lang::pick_for(lang, txt), self.hour, self.minute)
+        let txt = DAYS.get(day_of_week as usize).copied().unwrap_or(DAYS[0]);
+        lang::pick_for(lang, txt)
+    }
+
+    pub fn ddd_hhmm_for(&self, lang: Lang) -> String {
+        format!(
+            "{} {:02}:{:02}",
+            Self::weekday_short_for(self.day_of_week, lang),
+            self.hour,
+            self.minute
+        )
     }
 
     pub fn ddd_hhmm(&self) -> String {

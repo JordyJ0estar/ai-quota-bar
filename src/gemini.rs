@@ -6,7 +6,7 @@ use std::io::Read;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::Paths;
 use crate::lang;
+use crate::usage;
 use crate::util::{now_ms, parse_iso_ms, write_atomic, Rec};
 
 const EVERY_MS: i64 = 5 * 60_000;
@@ -108,9 +109,18 @@ impl DbStamp {
     }
 }
 
+struct CachedStep {
+    t: i64,
+    idx: i64,
+    u: [i64; 4],
+    model_id: Option<u64>,
+}
+
 struct DbEntry {
     stamp: DbStamp,
-    recs: Vec<Rec>,
+    file_name: String,
+    project: Option<Arc<str>>,
+    steps: Vec<CachedStep>,
 }
 
 pub struct Gemini {
@@ -122,7 +132,9 @@ pub struct Gemini {
     limits: Option<GeminiLimits>,
     error: Option<String>,
     loaded: bool,
+    names: bool,
     db_cache: HashMap<PathBuf, DbEntry>,
+    model_names: HashMap<u64, Arc<str>>,
 }
 
 impl Gemini {
@@ -136,7 +148,20 @@ impl Gemini {
             limits: None,
             error: None,
             loaded: false,
+            names: false,
             db_cache: HashMap::new(),
+            model_names: HashMap::new(),
+        }
+    }
+
+    /// Si cambia el permiso de nombres, vacía la caché de bases para releerlas.
+    pub fn set_names(&mut self, names: bool) {
+        if self.names != names {
+            self.names = names;
+            self.db_cache.clear();
+            if !names {
+                self.model_names.clear();
+            }
         }
     }
 
@@ -150,6 +175,10 @@ impl Gemini {
 
     pub fn display_error(&self) -> Option<String> {
         self.error.as_deref().map(localize_error)
+    }
+
+    pub fn fetched_at(&self) -> i64 {
+        self.fetched_at
     }
 
     pub fn age_minutes(&self, now: i64) -> i64 {
@@ -168,6 +197,7 @@ impl Gemini {
         self.error = None;
         self.loaded = true;
         self.db_cache.clear();
+        self.model_names.clear();
     }
 
     /// Carga la caché de límites en disco sin ejecutar `agy`.
@@ -207,8 +237,8 @@ impl Gemini {
     pub fn load_tokens(&mut self, all: bool, now: i64) -> Option<Vec<Rec>> {
         let cutoff = now - RECENT_DAYS_MS;
         let mut present = HashSet::new();
+        let mut active = Vec::new();
         let mut any_ok = false;
-        let mut out = Vec::new();
 
         for dir in &self.db_dirs {
             let rd = match fs::read_dir(dir) {
@@ -237,18 +267,20 @@ impl Gemini {
                     None => true,
                 };
                 if need_read {
-                    if let Some(recs) = read_db_tokens(&path) {
+                    if let Some(entry) =
+                        read_db_tokens(&path, stamp, self.names, &mut self.model_names)
+                    {
                         any_ok = true;
-                        out.extend(recs.iter().cloned());
-                        self.db_cache.insert(path, DbEntry { stamp, recs });
-                    } else if let Some(e) = self.db_cache.get(&path) {
+                        self.db_cache.insert(path.clone(), entry);
+                        active.push(path);
+                    } else if self.db_cache.contains_key(&path) {
                         // Si falla al releer una BD cambiada, se reutiliza lo previo sin tocar el sello para reintentar luego.
                         any_ok = true;
-                        out.extend(e.recs.iter().cloned());
+                        active.push(path);
                     }
-                } else if let Some(e) = self.db_cache.get(&path) {
+                } else if self.db_cache.contains_key(&path) {
                     any_ok = true;
-                    out.extend(e.recs.iter().cloned());
+                    active.push(path);
                 }
             }
         }
@@ -256,6 +288,31 @@ impl Gemini {
         self.db_cache.retain(|k, _| present.contains(k));
         if !any_ok {
             return None;
+        }
+        // Se resuelven los nombres al final por si otra base enseñó un modelo nuevo en esta pasada.
+        let mut out = Vec::new();
+        for path in active {
+            let Some(e) = self.db_cache.get(&path) else {
+                continue;
+            };
+            let proj = if self.names { e.project.clone() } else { None };
+            for st in &e.steps {
+                let m = if self.names {
+                    st.model_id
+                        .and_then(|id| self.model_names.get(&id).cloned())
+                } else {
+                    None
+                };
+                out.push(Rec {
+                    t: st.t,
+                    s: Some(e.file_name.clone()),
+                    k: Some(format!("{}:{}", e.file_name, st.idx)),
+                    u: st.u,
+                    p: proj.clone(),
+                    m,
+                    h: 0,
+                });
+            }
         }
         out.sort_by_key(|r| r.t);
         Some(out)
@@ -549,7 +606,12 @@ impl Drop for SqliteStmt {
     }
 }
 
-fn read_db_tokens(path: &Path) -> Option<Vec<Rec>> {
+fn read_db_tokens(
+    path: &Path,
+    stamp: DbStamp,
+    names: bool,
+    model_names: &mut HashMap<u64, Arc<str>>,
+) -> Option<DbEntry> {
     let file_name = path.file_name()?.to_string_lossy().into_owned();
     let path_str = path.to_str()?;
     let path_c = CString::new(path_str).ok()?;
@@ -571,11 +633,21 @@ fn read_db_tokens(path: &Path) -> Option<Vec<Rec>> {
         sqlite3_busy_timeout(db.0, 500);
     }
 
+    read_db_tokens_from(db.0, file_name, stamp, names, model_names)
+}
+
+fn read_db_tokens_from(
+    db: *mut c_void,
+    file_name: String,
+    stamp: DbStamp,
+    names: bool,
+    model_names: &mut HashMap<u64, Arc<str>>,
+) -> Option<DbEntry> {
     let sql = b"SELECT idx, metadata FROM steps WHERE step_type = 15\0";
     let mut raw_stmt: *mut c_void = std::ptr::null_mut();
     let rc = unsafe {
         sqlite3_prepare_v2(
-            db.0,
+            db,
             sql.as_ptr() as *const c_char,
             -1,
             &mut raw_stmt,
@@ -587,7 +659,8 @@ fn read_db_tokens(path: &Path) -> Option<Vec<Rec>> {
         return None;
     }
 
-    let mut recs = Vec::new();
+    let mut steps = Vec::new();
+    let mut unknown_ids = HashSet::new();
     loop {
         let step_rc = unsafe { sqlite3_step(stmt.0) };
         if step_rc == SQLITE_DONE {
@@ -604,24 +677,113 @@ fn read_db_tokens(path: &Path) -> Option<Vec<Rec>> {
             continue;
         }
         let blob = unsafe { std::slice::from_raw_parts(ptr, len as usize) };
-        if let Some((t_ms, u)) = parse_step_metadata(blob) {
-            recs.push(Rec {
+        if let Some((t_ms, u, raw_model_id)) = parse_step_metadata_full(blob) {
+            let model_id = if names { raw_model_id } else { None };
+            if let Some(id) = model_id {
+                if !model_names.contains_key(&id) {
+                    unknown_ids.insert(id);
+                }
+            }
+            steps.push(CachedStep {
                 t: t_ms,
-                s: Some(file_name.clone()),
-                k: Some(format!("{}:{}", file_name, idx)),
+                idx,
                 u,
+                model_id,
             });
         }
     }
-    Some(recs)
+
+    let project = if names {
+        read_db_project(db).map(Arc::from)
+    } else {
+        None
+    };
+
+    if names && !unknown_ids.is_empty() {
+        learn_db_models(db, &mut unknown_ids, model_names);
+    }
+
+    Some(DbEntry {
+        stamp,
+        file_name,
+        project,
+        steps,
+    })
+}
+
+fn read_db_project(db: *mut c_void) -> Option<String> {
+    let sql = b"SELECT data FROM trajectory_metadata_blob LIMIT 1\0";
+    let mut raw_stmt: *mut c_void = std::ptr::null_mut();
+    let rc = unsafe {
+        sqlite3_prepare_v2(
+            db,
+            sql.as_ptr() as *const c_char,
+            -1,
+            &mut raw_stmt,
+            std::ptr::null_mut(),
+        )
+    };
+    let stmt = SqliteStmt(raw_stmt);
+    if rc != SQLITE_OK || stmt.0.is_null() {
+        return None;
+    }
+    if unsafe { sqlite3_step(stmt.0) } != SQLITE_ROW {
+        return None;
+    }
+    let ptr = unsafe { sqlite3_column_blob(stmt.0, 0) };
+    let len = unsafe { sqlite3_column_bytes(stmt.0, 0) };
+    if ptr.is_null() || len <= 0 {
+        return None;
+    }
+    let blob = unsafe { std::slice::from_raw_parts(ptr, len as usize) };
+    parse_trajectory_project(blob)
+}
+
+fn learn_db_models(
+    db: *mut c_void,
+    unknown_ids: &mut HashSet<u64>,
+    model_names: &mut HashMap<u64, Arc<str>>,
+) {
+    let sql = b"SELECT data FROM gen_metadata ORDER BY length(data) LIMIT 64\0";
+    let mut raw_stmt: *mut c_void = std::ptr::null_mut();
+    let rc = unsafe {
+        sqlite3_prepare_v2(
+            db,
+            sql.as_ptr() as *const c_char,
+            -1,
+            &mut raw_stmt,
+            std::ptr::null_mut(),
+        )
+    };
+    let stmt = SqliteStmt(raw_stmt);
+    if rc != SQLITE_OK || stmt.0.is_null() {
+        return;
+    }
+    while !unknown_ids.is_empty() && unsafe { sqlite3_step(stmt.0) } == SQLITE_ROW {
+        let ptr = unsafe { sqlite3_column_blob(stmt.0, 0) };
+        let len = unsafe { sqlite3_column_bytes(stmt.0, 0) };
+        if ptr.is_null() || len <= 0 {
+            continue;
+        }
+        let blob = unsafe { std::slice::from_raw_parts(ptr, len as usize) };
+        if let Some((id, name)) = parse_gen_metadata_model(blob) {
+            model_names.entry(id).or_insert_with(|| Arc::from(name));
+            unknown_ids.remove(&id);
+        }
+    }
 }
 
 /// Decodifica el protobuf `metadata` de un paso:
 /// - campo 1 (msg) -> campo 1 (varint) = segundos unix de inicio
-/// - campo 9 (msg) -> campo 2 (input), campo 3 (output), campo 5 (cache_read); sin campo 9 se omite.
-pub fn parse_step_metadata(mut blob: &[u8]) -> Option<(i64, [i64; 4])> {
+/// - campo 9 (msg) -> campo 1 (id de modelo), campo 2 (input), campo 3 (output), campo 5 (cache_read); sin campo 9 se omite.
+pub fn parse_step_metadata(blob: &[u8]) -> Option<(i64, [i64; 4])> {
+    let (t, u, _) = parse_step_metadata_full(blob)?;
+    Some((t, u))
+}
+
+fn parse_step_metadata_full(mut blob: &[u8]) -> Option<(i64, [i64; 4], Option<u64>)> {
     let mut ts_secs: Option<u64> = None;
-    let mut usage: Option<[i64; 4]> = None;
+    let mut usage: Option<([i64; 4], Option<u64>)> = None;
 
     while !blob.is_empty() {
         let tag = read_varint(&mut blob)?;
@@ -643,9 +805,9 @@ pub fn parse_step_metadata(mut blob: &[u8]) -> Option<(i64, [i64; 4])> {
         }
     }
 
-    let u = usage?;
+    let (u, model_id) = usage?;
     let secs = ts_secs?;
-    Some((secs.saturating_mul(1000) as i64, u))
+    Some((secs.saturating_mul(1000) as i64, u, model_id))
 }
 
 fn parse_ts_submsg(mut sub: &[u8]) -> Option<Option<u64>> {
@@ -665,7 +827,8 @@ fn parse_ts_submsg(mut sub: &[u8]) -> Option<Option<u64>> {
     Some(secs)
 }
 
-fn parse_usage_submsg(mut sub: &[u8]) -> Option<[i64; 4]> {
+fn parse_usage_submsg(mut sub: &[u8]) -> Option<([i64; 4], Option<u64>)> {
+    let mut model_id = None;
     let mut input = 0i64;
     let mut output = 0i64;
     let mut cache_read = 0i64;
@@ -677,13 +840,166 @@ fn parse_usage_submsg(mut sub: &[u8]) -> Option<[i64; 4]> {
             return None;
         }
         match (field, wire) {
+            (1, 0) => model_id = Some(read_varint(&mut sub)?),
             (2, 0) => input = read_varint(&mut sub)? as i64,
             (3, 0) => output = read_varint(&mut sub)? as i64,
             (5, 0) => cache_read = read_varint(&mut sub)? as i64,
             _ => skip_field(&mut sub, wire)?,
         }
     }
-    Some([input, output, 0, cache_read])
+    Some(([input, output, 0, cache_read], model_id))
+}
+
+/// Extrae el proyecto de `trajectory_metadata_blob`: campo 1 -> campo 1 ("file:///C:/...").
+fn parse_trajectory_project(mut blob: &[u8]) -> Option<String> {
+    while !blob.is_empty() {
+        let tag = read_varint(&mut blob)?;
+        let field = tag >> 3;
+        let wire = (tag & 7) as u8;
+        if field == 0 {
+            return None;
+        }
+        if (field, wire) == (1, 2) {
+            let mut sub = read_len_delimited(&mut blob)?;
+            while !sub.is_empty() {
+                let stag = read_varint(&mut sub)?;
+                let sfield = stag >> 3;
+                let swire = (stag & 7) as u8;
+                if sfield == 0 {
+                    return None;
+                }
+                if (sfield, swire) == (1, 2) {
+                    let uri_bytes = read_len_delimited(&mut sub)?;
+                    let uri = std::str::from_utf8(uri_bytes).ok()?;
+                    let path = strip_file_uri(uri)?;
+                    let decoded = percent_decode(path)?;
+                    let name = usage::project_name(&decoded);
+                    return (!name.is_empty()).then_some(name);
+                }
+                skip_field(&mut sub, swire)?;
+            }
+        } else {
+            skip_field(&mut blob, wire)?;
+        }
+    }
+    None
+}
+
+fn strip_file_uri(uri: &str) -> Option<&str> {
+    let b = uri.as_bytes();
+    if b.len() >= 8 && b[..8].eq_ignore_ascii_case(b"file:///") {
+        Some(&uri[8..])
+    } else if b.len() >= 7 && b[..7].eq_ignore_ascii_case(b"file://") {
+        Some(&uri[7..])
+    } else {
+        None
+    }
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(hi), Some(lo)) = (hex_nibble(b[i + 1]), hex_nibble(b[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Extrae `(id, nombre)` de `gen_metadata`: campo 1 -> campo 20 ("model_enum") y campo 21 (nombre visible).
+/// Salta cualquier otro campo por longitud sin decodificar ni conservar contenido de conversaciones.
+fn parse_gen_metadata_model(mut blob: &[u8]) -> Option<(u64, String)> {
+    let mut model_id: Option<u64> = None;
+    let mut display: Option<&[u8]> = None;
+
+    while !blob.is_empty() {
+        let tag = read_varint(&mut blob)?;
+        let field = tag >> 3;
+        let wire = (tag & 7) as u8;
+        if field == 0 {
+            return None;
+        }
+        if (field, wire) == (1, 2) {
+            let mut sub = read_len_delimited(&mut blob)?;
+            while !sub.is_empty() {
+                let stag = read_varint(&mut sub)?;
+                let sfield = stag >> 3;
+                let swire = (stag & 7) as u8;
+                if sfield == 0 {
+                    return None;
+                }
+                match (sfield, swire) {
+                    (20, 2) => {
+                        let kv = read_len_delimited(&mut sub)?;
+                        if let Some(id) = parse_model_enum_entry(kv)? {
+                            model_id = Some(id);
+                        }
+                    }
+                    (21, 2) => {
+                        let raw = read_len_delimited(&mut sub)?;
+                        if !raw.is_empty() {
+                            display = Some(raw);
+                        }
+                    }
+                    _ => skip_field(&mut sub, swire)?,
+                }
+            }
+        } else {
+            skip_field(&mut blob, wire)?;
+        }
+    }
+
+    let id = model_id?;
+    let name = std::str::from_utf8(display?).ok()?;
+    (!name.is_empty()).then(|| (id, name.to_string()))
+}
+
+fn parse_model_enum_entry(mut sub: &[u8]) -> Option<Option<u64>> {
+    let mut key: Option<&[u8]> = None;
+    let mut val: Option<&[u8]> = None;
+    while !sub.is_empty() {
+        let tag = read_varint(&mut sub)?;
+        let field = tag >> 3;
+        let wire = (tag & 7) as u8;
+        if field == 0 {
+            return None;
+        }
+        match (field, wire) {
+            (1, 2) => key = Some(read_len_delimited(&mut sub)?),
+            (2, 2) => val = Some(read_len_delimited(&mut sub)?),
+            _ => skip_field(&mut sub, wire)?,
+        }
+    }
+    if key != Some(b"model_enum") {
+        return Some(None);
+    }
+    let val_str = std::str::from_utf8(val.unwrap_or(b"")).ok();
+    Some(val_str.and_then(parse_model_enum_id))
+}
+
+fn parse_model_enum_id(s: &str) -> Option<u64> {
+    let digits = s.strip_prefix("MODEL_PLACEHOLDER_M")?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    1000u64.checked_add(digits.parse::<u64>().ok()?)
 }
 
 fn read_varint(cur: &mut &[u8]) -> Option<u64> {
@@ -835,5 +1151,118 @@ mod tests {
     fn find_agy_ignores_relative_path_entries() {
         let rel = std::ffi::OsString::from(".;sub\\dir");
         assert_eq!(find_agy_in(Some(&rel), None), None);
+    }
+
+    #[test]
+    fn protobuf_trajectory_uri_and_model_metadata() {
+        // URI percent-encoded en trajectory_metadata_blob: campo 1 -> campo 1.
+        let mut inner_uri = Vec::new();
+        encode_msg(1, b"file:///C:/Users/demo/Mi%20Proyecto", &mut inner_uri);
+        let mut traj_blob = Vec::new();
+        encode_msg(2, b"ignorado", &mut traj_blob);
+        encode_msg(1, &inner_uri, &mut traj_blob);
+        assert_eq!(
+            parse_trajectory_project(&traj_blob).as_deref(),
+            Some("Mi Proyecto")
+        );
+        assert_eq!(parse_trajectory_project(b""), None);
+
+        // Id de modelo en steps.metadata: campo 9 -> campo 1 = 1532.
+        let mut ts = Vec::new();
+        encode_varint((1 << 3) | 0, &mut ts);
+        encode_varint(1_766_540_000, &mut ts);
+        let mut us = Vec::new();
+        encode_varint((1 << 3) | 0, &mut us);
+        encode_varint(1532, &mut us);
+        encode_varint((2 << 3) | 0, &mut us);
+        encode_varint(500, &mut us);
+        let mut step_blob = Vec::new();
+        encode_msg(1, &ts, &mut step_blob);
+        encode_msg(9, &us, &mut step_blob);
+        let (t, u, mid) = parse_step_metadata_full(&step_blob).unwrap();
+        assert_eq!(t, 1_766_540_000_000);
+        assert_eq!(u, [500, 0, 0, 0]);
+        assert_eq!(mid, Some(1532));
+
+        // gen_metadata: campo 1 -> campo 20 repetido ("other", "model_enum") y campo 21 (nombre), con otros campos grandes saltados.
+        let mut kv_other = Vec::new();
+        encode_msg(1, b"other_key", &mut kv_other);
+        encode_msg(2, b"value", &mut kv_other);
+        let mut kv_model = Vec::new();
+        encode_msg(1, b"model_enum", &mut kv_model);
+        encode_msg(2, b"MODEL_PLACEHOLDER_M532", &mut kv_model);
+
+        let mut gen_inner = Vec::new();
+        encode_msg(5, b"texto de conversacion a saltar", &mut gen_inner);
+        encode_msg(20, &kv_other, &mut gen_inner);
+        encode_msg(20, &kv_model, &mut gen_inner);
+        encode_msg(21, b"Gemini Neon (High)", &mut gen_inner);
+        let mut gen_blob = Vec::new();
+        encode_msg(3, b"otro campo externo", &mut gen_blob);
+        encode_msg(1, &gen_inner, &mut gen_blob);
+
+        assert_eq!(
+            parse_gen_metadata_model(&gen_blob),
+            Some((1532, "Gemini Neon (High)".to_string()))
+        );
+        // Truncado no hace pánico y devuelve None.
+        for cut in 0..gen_blob.len() {
+            assert!(parse_gen_metadata_model(&gen_blob[..cut]).is_none());
+        }
+    }
+
+    #[test]
+    fn missing_metadata_tables_do_not_break_token_reading() {
+        const SQLITE_OPEN_RW_CREATE: c_int = 0x0000_0002 | 0x0000_0004;
+        let exec = |db: *mut c_void, sql: &str| {
+            let csql = CString::new(sql).unwrap();
+            let mut raw_stmt: *mut c_void = std::ptr::null_mut();
+            let rc = unsafe {
+                sqlite3_prepare_v2(db, csql.as_ptr(), -1, &mut raw_stmt, std::ptr::null_mut())
+            };
+            assert_eq!(rc, SQLITE_OK);
+            let stmt = SqliteStmt(raw_stmt);
+            assert_eq!(unsafe { sqlite3_step(stmt.0) }, SQLITE_DONE);
+        };
+
+        let mut raw_db: *mut c_void = std::ptr::null_mut();
+        let mem = CString::new(":memory:").unwrap();
+        let rc = unsafe {
+            sqlite3_open_v2(mem.as_ptr(), &mut raw_db, SQLITE_OPEN_RW_CREATE, std::ptr::null())
+        };
+        assert_eq!(rc, SQLITE_OK);
+        let db = SqliteDb(raw_db);
+
+        let mut ts = Vec::new();
+        encode_varint((1 << 3) | 0, &mut ts);
+        encode_varint(1_766_540_000, &mut ts);
+        let mut us = Vec::new();
+        encode_varint((1 << 3) | 0, &mut us);
+        encode_varint(1532, &mut us);
+        encode_varint((2 << 3) | 0, &mut us);
+        encode_varint(700, &mut us);
+        let mut step_blob = Vec::new();
+        encode_msg(1, &ts, &mut step_blob);
+        encode_msg(9, &us, &mut step_blob);
+        let hex: String = step_blob.iter().map(|b| format!("{:02X}", b)).collect();
+
+        exec(db.0, "CREATE TABLE steps (idx INTEGER, step_type INTEGER, metadata BLOB)");
+        exec(db.0, &format!("INSERT INTO steps VALUES (1, 15, X'{hex}')"));
+
+        let stamp = DbStamp {
+            db_size: 0,
+            db_mtime_ms: 0,
+            wal_size: 0,
+            wal_mtime_ms: 0,
+        };
+        let mut model_names = HashMap::new();
+        let entry =
+            read_db_tokens_from(db.0, "mem.db".to_string(), stamp, true, &mut model_names)
+                .expect("debe leer tokens aunque falten trajectory_metadata_blob y gen_metadata");
+        assert!(entry.project.is_none());
+        assert!(model_names.is_empty());
+        assert_eq!(entry.steps.len(), 1);
+        assert_eq!(entry.steps[0].u, [700, 0, 0, 0]);
+        assert_eq!(entry.steps[0].model_id, Some(1532));
     }
 }

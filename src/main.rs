@@ -26,6 +26,8 @@ mod settings_ui;
 mod strip;
 mod tray;
 #[allow(dead_code)]
+mod usage;
+#[allow(dead_code)]
 mod util;
 mod version;
 mod widget;
@@ -1176,7 +1178,7 @@ fn demo_view(vencida: bool) -> View {
     let providers = vec![
         Provider {
             name: "Claude".to_string(),
-            today: Some(tr!("hoy {}", "today {}", "33.9M")),
+            today: Some(tr!("hoy {}", "today {}", "4.1M")),
             rows: vec![
                 Row {
                     label: lbl_5h.to_string(),
@@ -1184,9 +1186,9 @@ fn demo_view(vencida: bool) -> View {
                     pct: Some(59.0),
                     level: Level::Ok,
                     right: "0h 26m".to_string(),
-                    left: tr!("quedan ~{}", "~{} left", "8.6M"),
+                    left: tr!("quedan ~{}", "~{} left", "1.9M"),
                     at: format!("{} 02:33", lang::t("jue", "Thu")),
-                    hint: tr!("usados en este PC {}", "used on this PC {}", "12.4M"),
+                    hint: tr!("usados en este PC {}", "used on this PC {}", "2.8M"),
                 },
                 Row {
                     label: lbl_week.to_string(),
@@ -1194,9 +1196,9 @@ fn demo_view(vencida: bool) -> View {
                     pct: Some(67.0),
                     level: Level::Warn,
                     right: "3 d".to_string(),
-                    left: tr!("quedan ~{}", "~{} left", "70.3M"),
+                    left: tr!("quedan ~{}", "~{} left", "12.9M"),
                     at: format!("{} 23:00", lang::t("dom", "Sun")),
-                    hint: tr!("usados en este PC {}", "used on this PC {}", "142.8M"),
+                    hint: tr!("usados en este PC {}", "used on this PC {}", "26.1M"),
                 },
             ],
             note: claude_note,
@@ -1206,7 +1208,7 @@ fn demo_view(vencida: bool) -> View {
         },
         Provider {
             name: "Gemini".to_string(),
-            today: Some(tr!("hoy {}", "today {}", "1.2M")),
+            today: Some(tr!("hoy {}", "today {}", "950K")),
             rows: vec![
                 Row {
                     label: lbl_5h.to_string(),
@@ -1214,9 +1216,9 @@ fn demo_view(vencida: bool) -> View {
                     pct: Some(7.0),
                     level: Level::Ok,
                     right: "3h 52m".to_string(),
-                    left: tr!("quedan ~{}", "~{} left", "15.9M"),
+                    left: tr!("quedan ~{}", "~{} left", "4.7M"),
                     at: format!("{} 06:00", lang::t("jue", "Thu")),
-                    hint: tr!("usados en este PC {}", "used on this PC {}", "1.2M"),
+                    hint: tr!("usados en este PC {}", "used on this PC {}", "350K"),
                 },
                 Row {
                     label: lbl_week.to_string(),
@@ -1224,9 +1226,9 @@ fn demo_view(vencida: bool) -> View {
                     pct: Some(3.0),
                     level: Level::Ok,
                     right: "6 d".to_string(),
-                    left: tr!("quedan ~{}", "~{} left", "155.2M"),
+                    left: tr!("quedan ~{}", "~{} left", "35.6M"),
                     at: format!("{} 00:00", lang::t("mié", "Wed")),
-                    hint: tr!("usados en este PC {}", "used on this PC {}", "4.8M"),
+                    hint: tr!("usados en este PC {}", "used on this PC {}", "1.1M"),
                 },
             ],
             note: Some(tr!(
@@ -1274,8 +1276,8 @@ fn demo_view(vencida: bool) -> View {
     let local = vec![
         LocalRow {
             label: lang::t("Sesión", "Session").to_string(),
-            total: "12.4M".to_string(),
-            avg: "18.2M".to_string(),
+            total: "2.8M".to_string(),
+            avg: "4.1M".to_string(),
             pct: "68%".to_string(),
             level: Level::Ok,
             output: "84.2K".to_string(),
@@ -1284,8 +1286,8 @@ fn demo_view(vencida: bool) -> View {
         },
         LocalRow {
             label: lang::t("Hoy", "Today").to_string(),
-            total: "33.9M".to_string(),
-            avg: "38.1M".to_string(),
+            total: "4.1M".to_string(),
+            avg: "4.6M".to_string(),
             pct: "89%".to_string(),
             level: Level::Warn,
             output: "210.4K".to_string(),
@@ -1294,8 +1296,8 @@ fn demo_view(vencida: bool) -> View {
         },
         LocalRow {
             label: lbl_week.to_string(),
-            total: "182.4M".to_string(),
-            avg: "154M".to_string(),
+            total: "26.1M".to_string(),
+            avg: "22.1M".to_string(),
             pct: "118%".to_string(),
             level: Level::Bad,
             output: "1.1M".to_string(),
@@ -1354,6 +1356,7 @@ fn demo_view(vencida: bool) -> View {
         tray: "Claude 59% · Gemini 7%".to_string(),
         strip,
         quotas: Vec::new(),
+        usage: Some(usage::demo()),
     }
 }
 
@@ -1368,12 +1371,14 @@ mod tests {
             account: false,
             plan: true,
             gemini: false,
+            names: false,
         };
         let c2 = Consent {
             usage: true,
             account: true,
             plan: true,
             gemini: true,
+            names: false,
         };
         let s1 = Show {
             claude: true,
