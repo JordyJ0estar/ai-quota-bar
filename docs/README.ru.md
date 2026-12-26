@@ -2,7 +2,7 @@
 
 # AI Quota Bar
 
-[Español](../README.md) · [English](README.en.md) · [中文](README.zh.md) · [हिन्दी](README.hi.md) · [Português](README.pt.md) · [Français](README.fr.md) · **Русский** · [Deutsch](README.de.md) · [日本語](README.ja.md)
+[English](../README.md) · [Español](README.es.md) · [中文](README.zh.md) · [हिन्दी](README.hi.md) · [Português](README.pt.md) · [Français](README.fr.md) · **Русский** · [Deutsch](README.de.md) · [日本語](README.ja.md)
 
 Виджет для Windows, который показывает на полоске рядом с часами, сколько у вас осталось от лимитов Claude и Gemini (5-часового и недельного), а также сколько токенов израсходовано сегодня.
 
@@ -87,7 +87,7 @@ irm https://raw.githubusercontent.com/JordyJ0estar/ai-quota-bar/main/obtener.ps1
 
 ## Разработка
 
-Инструкции по сборке из исходников и публикации релизов находятся в разделе [Development](README.en.md#development) английской версии.
+Инструкции по сборке из исходников и публикации релизов находятся в разделе [Development](../README.md#development) английской версии.
 
 ## Авторы
 

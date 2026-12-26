@@ -2,7 +2,7 @@
 
 # AI Quota Bar
 
-[Español](../README.md) · [English](README.en.md) · [中文](README.zh.md) · [हिन्दी](README.hi.md) · [Português](README.pt.md) · [Français](README.fr.md) · [Русский](README.ru.md) · [Deutsch](README.de.md) · **日本語**
+[English](../README.md) · [Español](README.es.md) · [中文](README.zh.md) · [हिन्दी](README.hi.md) · [Português](README.pt.md) · [Français](README.fr.md) · [Русский](README.ru.md) · [Deutsch](README.de.md) · **日本語**
 
 Claude と Gemini の利用上限（5時間・週間）の残量と今日使ったトークン数を、タスクバーの時計の横のミニバーに表示する Windows ウィジェットです。
 
@@ -87,7 +87,7 @@ Antigravity のローカル形式と Claude の上限取得は非公開仕様の
 
 ## 開発
 
-ソースからのビルドやリリース手順は、英語版の [Development](README.en.md#development) をご覧ください。
+ソースからのビルドやリリース手順は、英語版の [Development](../README.md#development) をご覧ください。
 
 ## クレジット
 

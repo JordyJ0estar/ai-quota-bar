@@ -2,7 +2,7 @@
 
 # AI Quota Bar
 
-[Español](../README.md) · [English](README.en.md) · [中文](README.zh.md) · [हिन्दी](README.hi.md) · [Português](README.pt.md) · **Français** · [Русский](README.ru.md) · [Deutsch](README.de.md) · [日本語](README.ja.md)
+[English](../README.md) · [Español](README.es.md) · [中文](README.zh.md) · [हिन्दी](README.hi.md) · [Português](README.pt.md) · **Français** · [Русский](README.ru.md) · [Deutsch](README.de.md) · [日本語](README.ja.md)
 
 Widget Windows qui affiche ce qu'il vous reste de vos limites Claude et Gemini (5 heures et hebdomadaire) dans un bandeau à côté de l'horloge, ainsi que les tokens utilisés aujourd'hui.
 
@@ -87,7 +87,7 @@ Sans session active, impossible de lire les limites. La carte et le menu context
 
 ## Développement
 
-Les instructions de compilation et de publication se trouvent dans la section [Development](README.en.md#development) de la version anglaise.
+Les instructions de compilation et de publication se trouvent dans la section [Development](../README.md#development) de la version anglaise.
 
 ## Crédits
 

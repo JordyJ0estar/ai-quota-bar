@@ -2,7 +2,7 @@
 
 # AI Quota Bar
 
-[Español](../README.md) · [English](README.en.md) · **中文** · [हिन्दी](README.hi.md) · [Português](README.pt.md) · [Français](README.fr.md) · [Русский](README.ru.md) · [Deutsch](README.de.md) · [日本語](README.ja.md)
+[English](../README.md) · [Español](README.es.md) · **中文** · [हिन्दी](README.hi.md) · [Português](README.pt.md) · [Français](README.fr.md) · [Русский](README.ru.md) · [Deutsch](README.de.md) · [日本語](README.ja.md)
 
 Windows 小组件，在任务栏时钟旁的状态条中显示 Claude 和 Gemini 的剩余限额（5 小时和每周），以及今日已用的 Token 数。
 
@@ -87,7 +87,7 @@ Antigravity 的本地数据格式和 Claude 限额查询均为未公开接口：
 
 ## 开发
 
-从源码构建和发布版本的说明见英文文档的 [Development](README.en.md#development) 部分。
+从源码构建和发布版本的说明见英文文档的 [Development](../README.md#development) 部分。
 
 ## 致谢
 

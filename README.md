@@ -1,107 +1,107 @@
-<img src="logo.png" alt="Logo de AI Quota Bar: dos depósitos con distinto nivel" width="96">
+<img src="logo.png" alt="AI Quota Bar logo: two gauges at different levels" width="96">
 
 # AI Quota Bar
 
-**Español** · [English](docs/README.en.md) · [中文](docs/README.zh.md) · [हिन्दी](docs/README.hi.md) · [Português](docs/README.pt.md) · [Français](docs/README.fr.md) · [Русский](docs/README.ru.md) · [Deutsch](docs/README.de.md) · [日本語](docs/README.ja.md)
+**English** · [Español](docs/README.es.md) · [中文](docs/README.zh.md) · [हिन्दी](docs/README.hi.md) · [Português](docs/README.pt.md) · [Français](docs/README.fr.md) · [Русский](docs/README.ru.md) · [Deutsch](docs/README.de.md) · [日本語](docs/README.ja.md)
 
-Widget de Windows que muestra cuánto te queda de los límites de Claude y Gemini (5 horas y semanal) en una tira junto al reloj, y los tokens usados hoy.
+Windows widget that shows how much of your Claude and Gemini limits (5-hour and weekly) you have left in a strip next to the clock, plus tokens used today.
 
-Escrito en Rust. Nació del widget en C# [`tokens-claude-code`](https://github.com/JordyJ0estar/tokens-claude-code), que se mantiene aparte.
+Written in Rust. Started from the C# widget [`tokens-claude-code`](https://github.com/JordyJ0estar/tokens-claude-code), which is maintained separately.
 
-## Qué muestra
+## What it shows
 
-- **Tira en la barra de tareas:** una línea por IA, con el tiempo hasta el reinicio de 5 horas y el porcentaje usado de los límites de 5 horas y semanal. Sin permiso para los límites de Claude, muestra sus tokens de hoy y de la semana.
-- **Panel en otro monitor:** el widget flotante recuerda dónde lo dejaste, incluido el monitor. Si ese monitor se desconecta, pasa a la pantalla principal y vuelve a su sitio al reconectarlo. En Ajustes › Ventana se puede ver a la vez que la tira.
-- **Tarjeta al pasar el mouse:** además, tokens que quedan (estimados), hora de reinicio, tokens de hoy y contexto de la última respuesta. Un clic la deja abierta.
-- **Avisos:** una notificación de Windows cuando un límite pasa el 80 % y otra al 95 %, y una más cuando ese cupo se renueva. Los porcentajes se cambian en Ajustes › Avisos, donde también se apagan. Otro aviso, una vez por ventana de 5 horas, llega si a este ritmo el cupo se acabaría antes de renovarse, con la hora estimada.
-- **Uso:** en Ajustes › Uso, los tokens nuevos de los últimos 7 días de cada IA, con la caché releída aparte. Si activas el permiso «Nombres de proyecto y modelo», también el reparto por proyecto y por modelo y un costo estimado con precios de API: con una suscripción no pagas ese monto.
-- **Atajos de teclado:** mostrar u ocultar el widget, actualizar, abrir Ajustes, mostrar en la barra de tareas y fijar sobre otras ventanas, desde cualquier programa. Vienen vacíos: se asignan en Ajustes › Atajos.
-- **Idiomas:** la interfaz está disponible en 9 idiomas (español, inglés, chino simplificado, hindi, portugués, francés, ruso, alemán y japonés). Sigue el idioma de Windows y se cambia en Ajustes › Apariencia.
-- **Modo claro y oscuro:** la ventana de Ajustes sigue el modo de Windows, o lo eliges tú en Ajustes › Apariencia. El widget y su menú usan el tema que elijas, sin depender del modo.
-- **Ajustes:** temas, colores, fuente, tamaño, qué IA se ven, inicio con Windows y permisos.
+- **Taskbar strip:** one line per AI, with the time until the 5-hour reset and the percentage used of the 5-hour and weekly limits. Without permission for Claude limits, it shows today's and this week's tokens instead.
+- **Panel on another monitor:** the floating widget remembers where you left it, including which monitor. If that monitor is disconnected, it moves to the main screen and returns when reconnected. In Settings › Window you can keep it visible alongside the strip.
+- **Card on hover:** also shows estimated tokens left, reset time, tokens used today, and context of the last reply. Click to keep it open.
+- **Alerts:** a Windows notification when a limit passes 80% and another at 95%, plus one more when that quota renews. Percentages can be changed or turned off in Settings › Alerts. Another alert, once per 5-hour window, arrives if at the current pace the quota would run out before it renews, with the estimated time.
+- **Usage:** in Settings › Usage, each AI's new tokens for the last 7 days, with re-read cache shown apart. If you turn on the "Project and model names" permission, also the breakdown by project and by model and an estimated cost at API prices: with a subscription you do not pay that amount.
+- **Keyboard shortcuts:** show or hide the widget, refresh, open Settings, show on taskbar, and pin on top of other windows from any app. They start empty and are assigned in Settings › Shortcuts.
+- **Languages:** the interface is available in 9 languages (Spanish, English, Simplified Chinese, Hindi, Portuguese, French, Russian, German, and Japanese). It follows your Windows language and can be changed in Settings › Appearance.
+- **Light and dark mode:** the Settings window follows the Windows mode, or you pick one in Settings › Appearance. The widget and its menu use the theme you choose, whatever the mode.
+- **Settings:** themes, colors, font, size, visible AIs, Windows startup, and permissions.
 
-## Instalar
+## Install
 
-Requiere Windows 10 u 11. No pide permisos de administrador.
+Requires Windows 10 or 11. Does not require administrator privileges.
 
-### Con un comando
+### With one command
 
-Abre PowerShell y pega esto. Descarga la última versión, comprueba que haya llegado completa y abre el instalador:
+Open PowerShell and paste this. It downloads the latest release, checks that the download is intact, and opens the installer:
 
 ```powershell
 irm https://raw.githubusercontent.com/JordyJ0estar/ai-quota-bar/main/obtener.ps1 -OutFile "$env:TEMP\obtener.ps1"; powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\obtener.ps1"
 ```
 
-### Con tu asistente de IA
+### With your AI assistant
 
-Si usas Claude Code, Antigravity u otra IA que pueda ejecutar comandos, pégale esto:
+If you use Claude Code, Antigravity, or another AI that can run commands, paste this:
 
 ```text
-Instala AI Quota Bar en mi Windows: https://github.com/JordyJ0estar/ai-quota-bar
+Install AI Quota Bar on my Windows PC: https://github.com/JordyJ0estar/ai-quota-bar
 
-1. Comprueba que tengo Windows 10 u 11 de 64 bits.
-2. Descarga este script a un archivo, léelo sin ejecutarlo y dime en pocas líneas qué hace:
+1. Check that I have 64-bit Windows 10 or 11.
+2. Download this script to a file, read it without running it, and tell me in a few lines what it does:
    https://raw.githubusercontent.com/JordyJ0estar/ai-quota-bar/main/obtener.ps1
-3. Si no ves nada raro, pídeme permiso y ejecuta ese archivo (no uses «irm | iex», Defender lo bloquea) en una ventana normal de PowerShell, sin administrador ni sandbox. Si no puedes abrir una, dame el comando para pegarlo yo.
-4. Espera: el instalador abre ventanas que respondo yo. No respondas por mí ni aceptes permisos por mí.
-5. Al terminar, comprueba que existe %LOCALAPPDATA%\AIQuotaBar\AIQuotaBar.exe y que el proceso AIQuotaBar está corriendo.
-6. Si algo falla, muéstrame el error exacto. No desactives el antivirus ni otras protecciones de Windows.
+3. If nothing looks off, ask my permission and run that file (do not use "irm | iex", Defender blocks it) in a normal PowerShell window, without administrator privileges or a sandbox. If you cannot open one, give me the command so I can paste it myself.
+4. Wait: the installer opens dialogs that I answer myself. Do not answer or accept permissions on my behalf.
+5. When done, check that %LOCALAPPDATA%\AIQuotaBar\AIQuotaBar.exe exists and that the AIQuotaBar process is running.
+6. If something fails, show me the exact error. Do not disable antivirus or other Windows protections.
 
-No abras ni muestres mis credenciales de Claude o de Google: el widget no necesita que lo hagas.
+Do not open or display my Claude or Google credentials: the widget does not need you to.
 ```
 
-### A mano
+### Manually
 
-1. Descarga [AIQuotaBar.zip](https://github.com/JordyJ0estar/ai-quota-bar/releases/latest/download/AIQuotaBar.zip), la última versión.
-2. Clic derecho en el zip › «Extraer todo».
-3. Abre `instalar.cmd` y responde las preguntas.
+1. Download [AIQuotaBar.zip](https://github.com/JordyJ0estar/ai-quota-bar/releases/latest/download/AIQuotaBar.zip), the latest release.
+2. Right-click the zip › "Extract All".
+3. Open `instalar.cmd` and answer the prompts.
 
-El programa no está firmado, así que Windows puede mostrar un aviso al abrirlo: «Más información» › «Ejecutar de todas formas».
+The app is unsigned, so Windows may show a warning when you open it: "More info" › "Run anyway".
 
-### Actualizar o quitar
+### Update or uninstall
 
-Para actualizar, instala de nuevo por cualquiera de los tres caminos: se conservan tus ajustes y permisos. La versión instalada aparece en Ajustes, abajo a la izquierda; si hay una más nueva, ahí mismo verás un enlace para descargarla. El widget nunca se actualiza solo.
+To update, install again using any of the three methods: your settings and permissions are kept. The installed version appears at the bottom left of Settings; if a newer one is available, a download link appears right there. The widget never updates itself automatically.
 
-Para quitarlo: «Desinstalar AI Quota Bar» en el menú Inicio.
+To uninstall: "Uninstall AI Quota Bar" in the Start menu.
 
-## De dónde salen los datos
+## Where the data comes from
 
-Cada fuente se activa con un permiso, que se pide al abrir y se cambia en Ajustes › Permisos. El de tokens de Claude es necesario: solo se quita revocando todos.
+Each source is enabled with a permission, requested when you first open the app and changeable in Settings › Permissions. The Claude tokens permission is required and can only be removed by revoking all permissions.
 
-| Dato | Fuente |
+| Data | Source |
 |---|---|
-| Tokens de Claude | Registros locales de Claude Code. Solo se leen contadores y fechas. |
-| Límites de Claude | `api.anthropic.com`, con la sesión de Claude Code. El token se usa en memoria y no se guarda. |
-| Límites de Gemini | `agy usage`, de la CLI de Antigravity. |
-| Tokens de Gemini | Bases locales de Antigravity. Solo se leen contadores y fechas. |
-| Nombres de proyecto y modelo | Los mismos registros locales de Claude Code y Antigravity. Apagado hasta que lo actives. Solo se guarda el nombre de la carpeta, no la ruta, y no sale de tu PC. |
-| Versión nueva | `api.github.com`, una vez al día. No envía datos tuyos; GitHub ve tu IP, como cualquier web. |
+| Claude tokens | Local Claude Code logs. Only counters and timestamps are read. |
+| Claude limits | `api.anthropic.com`, using the Claude Code session. The token is used in memory and is not saved. |
+| Gemini limits | `agy usage`, from the Antigravity CLI. |
+| Gemini tokens | Local Antigravity databases. Only counters and timestamps are read. |
+| Project and model names | The same local Claude Code and Antigravity logs. Off until you turn it on. Only the folder name is kept, not the path, and it never leaves your PC. |
+| New version | `api.github.com`, once a day. Sends no data of yours; GitHub sees your IP, like any website. |
 
-La consulta de versión nueva es la única que no pide permiso al abrir: viene activada y se apaga en Ajustes › Avisos.
+The new-version check is the only one that does not ask for permission on launch: it is on by default and can be turned off in Settings › Alerts.
 
-El formato local de Antigravity y la consulta de límites de Claude no están documentados: una actualización puede dejar esos datos sin mostrar.
+Antigravity's local format and the Claude limits query are undocumented: an update could stop that data from showing.
 
-## Si vence la sesión de Claude
+## If your Claude session expires
 
-Sin una sesión vigente no se pueden leer los límites. La tarjeta y el menú de clic derecho muestran entonces «Reactivar»: con un clic, Claude Code envía un mensaje mínimo que renueva la sesión. Necesita Claude Code instalado, gasta muy poco cupo y puede iniciar la ventana de 5 horas. Nunca se envía sin tu clic. Si no alcanza, se abre el inicio de sesión de Claude Code.
+Without an active session, limits cannot be read. The card and right-click menu then show "Reconnect": with one click, Claude Code sends a minimal message that renews the session. It requires Claude Code installed, uses very little quota, and may start the 5-hour window. It is never sent without your click. If that is not enough, Claude Code sign-in opens.
 
-## Desarrollo
+## Development
 
 ```powershell
 cargo build --release
 cargo test
 ```
 
-`AIQuotaBar.exe --bench salida.txt --demo` mide tiempos y memoria, y guarda capturas con datos de ejemplo.
+`AIQuotaBar.exe --bench salida.txt --demo` measures timing and memory, and saves screenshots with sample data.
 
-Para instalar desde el código, con [Rust](https://rustup.rs), abre `instalar.cmd` en la carpeta del repositorio.
+To install from source, with [Rust](https://rustup.rs) installed, open `instalar.cmd` in the repository folder.
 
-### Publicar una versión
+### Publishing a release
 
-Se hace a mano: el flujo de `.github/workflows/version.yml` no arranca mientras GitHub Actions esté bloqueado en la cuenta.
+Done manually: the `.github/workflows/version.yml` workflow does not run while GitHub Actions is blocked on the account.
 
-1. Revisa los precios de API en `src/usage.rs` (y el mes que dice la nota de Ajustes › Uso). Cambia la versión en `Cargo.toml` y `app.manifest`, y compila para actualizar `Cargo.lock`.
-2. Prueba, compila y arma el zip con su SHA-256:
+1. Update the version in `Cargo.toml` and `app.manifest`, then build to update `Cargo.lock`.
+2. Test, build, and package the zip with its SHA-256 checksum:
 
    ```powershell
    cargo test --locked
@@ -114,11 +114,11 @@ Se hace a mano: el flujo de `.github/workflows/version.yml` no arranca mientras 
    "$h  AIQuotaBar.zip" | Set-Content "$d\AIQuotaBar.zip.sha256" -Encoding ascii
    ```
 
-3. Guarda el cambio y sube la etiqueta: `git tag v1.1.0` y `git push origin main v1.1.0`.
-4. En GitHub › Releases, crea la versión con esa etiqueta, sube `AIQuotaBar.zip` y `AIQuotaBar.zip.sha256`, y márcala como la última.
+3. Commit the change and push the tag: `git tag v1.1.0` and `git push origin main v1.1.0`.
+4. In GitHub › Releases, create the release with that tag, upload `AIQuotaBar.zip` and `AIQuotaBar.zip.sha256`, and mark it as the latest release.
 
-No cambies los nombres de esos dos archivos: los enlaces de descarga y `obtener.ps1` dependen de ellos.
+Do not rename those two files: the download links and `obtener.ps1` depend on their names.
 
-## Créditos
+## Credits
 
-Hecho por [JordyJ0estar](https://github.com/JordyJ0estar). Parte del widget en C#, donde GonzaloCaroK hizo el modo barra de tareas en el que se basa la tira.
+Made by [JordyJ0estar](https://github.com/JordyJ0estar). Based on the C# widget, where GonzaloCaroK created the taskbar mode that the strip is built on.

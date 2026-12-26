@@ -2,7 +2,7 @@
 
 # AI Quota Bar
 
-[Español](../README.md) · [English](README.en.md) · [中文](README.zh.md) · **हिन्दी** · [Português](README.pt.md) · [Français](README.fr.md) · [Русский](README.ru.md) · [Deutsch](README.de.md) · [日本語](README.ja.md)
+[English](../README.md) · [Español](README.es.md) · [中文](README.zh.md) · **हिन्दी** · [Português](README.pt.md) · [Français](README.fr.md) · [Русский](README.ru.md) · [Deutsch](README.de.md) · [日本語](README.ja.md)
 
 Windows विजेट जो घड़ी के पास एक पट्टी में दिखाता है कि आपकी Claude और Gemini सीमाओं (5 घंटे और साप्ताहिक) में कितना कोटा बचा है, और आज कितने टोकन उपयोग हुए।
 
@@ -87,7 +87,7 @@ Antigravity का स्थानीय प्रारूप और Claude स
 
 ## डेवलपमेंट
 
-सोर्स कोड से बिल्ड करने और रिलीज़ प्रकाशित करने के निर्देश अंग्रेज़ी दस्तावेज़ के [Development](README.en.md#development) अनुभाग में हैं।
+सोर्स कोड से बिल्ड करने और रिलीज़ प्रकाशित करने के निर्देश अंग्रेज़ी दस्तावेज़ के [Development](../README.md#development) अनुभाग में हैं।
 
 ## श्रेय
 

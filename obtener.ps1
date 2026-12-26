@@ -1,5 +1,5 @@
 # Descarga la ultima version de AI Quota Bar, comprueba su SHA-256 y abre el instalador.
-# Uso y pasos: README.md, "Instalar". Se descarga a un archivo y se ejecuta: "irm ... | iex" lo bloquea Microsoft Defender.
+# Uso y pasos: README.md, "Install". Se descarga a un archivo y se ejecuta: "irm ... | iex" lo bloquea Microsoft Defender.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue' # la barra de progreso hace muy lenta la descarga en 5.1
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072 # TLS 1.2
