@@ -10,7 +10,7 @@ Written in Rust. Started from the C# widget [`tokens-claude-code`](https://githu
 
 ## What it shows
 
-- **Taskbar strip:** one line per AI, with the time until the 5-hour reset and the percentage used of the 5-hour and weekly limits. Without permission for Claude limits, it shows today's and this week's tokens instead.
+- **Taskbar strip:** one line per AI, with the time until the 5-hour reset and the percentage used of the 5-hour and weekly limits. Without permission for Claude limits, it shows today's and this week's tokens instead. Settings › Window › "Stacked limits" puts the weekly limit below the 5-hour one.
 - **Panel on another monitor:** the floating widget remembers where you left it, including which monitor. If that monitor is disconnected, it moves to the main screen and returns when reconnected. In Settings › Window you can keep it visible alongside the strip.
 - **Card on hover:** also shows estimated tokens left, reset time, tokens used today, and context of the last reply. Click to keep it open.
 - **Alerts:** a Windows notification when a limit passes 80% and another at 95%, plus one more when that quota renews. Percentages can be changed or turned off in Settings › Alerts. Another alert, once per 5-hour window, arrives if at the current pace the quota would run out before it renews, with the estimated time.

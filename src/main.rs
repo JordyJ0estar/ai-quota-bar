@@ -1029,6 +1029,7 @@ fn run_bench() {
     let _ = strip::render_offscreen(
         &last_view,
         true,
+        false,
         Color::from_hex("#202020").unwrap(),
         scale,
     )
@@ -1036,10 +1037,19 @@ fn run_bench() {
     let _ = strip::render_offscreen(
         &last_view,
         false,
+        false,
         Color::from_hex("#F3F3F3").unwrap(),
         scale,
     )
     .save_png(&bench_sibling(&ctx.file, "-tira-clara.png"));
+    let _ = strip::render_offscreen(
+        &last_view,
+        true,
+        true,
+        Color::from_hex("#202020").unwrap(),
+        scale,
+    )
+    .save_png(&bench_sibling(&ctx.file, "-tira-columna.png"));
 
     // Capturas de las páginas de Ajustes
     for p in 0..settings_ui::PAGES {

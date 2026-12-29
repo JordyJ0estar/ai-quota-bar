@@ -147,6 +147,7 @@ pub struct Settings {
     pub hidden: bool,
     pub taskbar: bool,
     pub keep_floating: bool,
+    pub strip_column: bool,
     pub positions: Vec<SavedPos>,
     pub show_claude: bool,
     pub show_gemini: bool,
@@ -174,6 +175,7 @@ impl Default for Settings {
             hidden: false,
             taskbar: false,
             keep_floating: false,
+            strip_column: false,
             positions: Vec::new(),
             show_claude: true,
             show_gemini: true,
@@ -294,6 +296,9 @@ impl Settings {
         if let Some(b) = obj.get("keepFloating").and_then(|v| v.as_bool()) {
             s.keep_floating = b;
         }
+        if let Some(b) = obj.get("stripColumn").and_then(|v| v.as_bool()) {
+            s.strip_column = b;
+        }
         if let Some(arr) = obj.get("positions").and_then(|v| v.as_array()) {
             let mut positions = Vec::new();
             for item in arr {
@@ -407,6 +412,7 @@ impl Settings {
         m.insert("hidden".to_string(), Value::Bool(self.hidden));
         m.insert("taskbar".to_string(), Value::Bool(self.taskbar));
         m.insert("keepFloating".to_string(), Value::Bool(self.keep_floating));
+        m.insert("stripColumn".to_string(), Value::Bool(self.strip_column));
         m.insert(
             "positions".to_string(),
             Value::Array(
@@ -848,6 +854,7 @@ mod tests {
     fn positions_keep_floating_and_card_mode() {
         let mut s = Settings::default();
         assert!(!s.keep_floating);
+        assert!(!s.strip_column);
         assert!(s.positions.is_empty());
 
         // Tabla de verdad de card_mode.
@@ -864,6 +871,7 @@ mod tests {
 
         let file = std::env::temp_dir().join("aqb-pos-test-settings.json");
         s.keep_floating = true;
+        s.strip_column = true;
         s.positions = vec![
             SavedPos {
                 monitor: r"\\?\DISPLAY#PHN1#1&0&UID1#{guid}".to_string(),
@@ -879,6 +887,7 @@ mod tests {
         s.save(&file).unwrap();
         let loaded = Settings::load(&file);
         assert!(loaded.keep_floating);
+        assert!(loaded.strip_column);
         assert_eq!(loaded.positions, s.positions);
 
         // Descarta entradas inválidas y recorta al máximo permitido.

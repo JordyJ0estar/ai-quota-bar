@@ -110,6 +110,8 @@
   "A strip next to the clock with 5-hour and weekly limits for each AI. Hover shows the widget; click keeps it open; right-click opens the menu.": "Ein Streifen neben der Uhr mit den 5-Stunden- und Wochenlimits jeder KI. Darüberfahren zeigt das Widget; Klick hält es offen; Rechtsklick öffnet das Menü.",
   "Also keep floating widget": "Schwebendes Widget zusätzlich behalten",
   "Keeps the widget visible wherever you place it, even on another monitor. Clicking the strip brings it to front.": "Hält das Widget sichtbar, wo immer du es platzierst, auch auf einem anderen Monitor. Ein Klick auf den Streifen holt es nach vorn.",
+  "Stacked limits": "Limits untereinander",
+  "In the strip, the weekly limit goes below the 5-hour one. With two AIs, they sit side by side.": "Im Streifen steht das Wochenlimit unter dem 5-Stunden-Limit. Bei zwei KIs stehen sie nebeneinander.",
   "Pin on top of other windows": "Über anderen Fenstern anheften",
   "Keeps the widget above other windows. Unpin it first to hide it to the tray.": "Hält das Widget über anderen Fenstern. Löse es zuerst, um es im Infobereich auszublenden.",
   "Show minimized": "Minimiert anzeigen",

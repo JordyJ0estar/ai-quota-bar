@@ -263,6 +263,7 @@ enum RowId {
     Favorites,
     Taskbar,
     KeepFloating,
+    StripColumn,
     Pinned,
     Minimized,
     ShowClaude,
@@ -290,7 +291,7 @@ struct RowSpec {
     line: bool,
 }
 
-const ALL_ROWS: [RowSpec; 32] = [
+const ALL_ROWS: [RowSpec; 33] = [
     // Apariencia
     RowSpec {
         id: RowId::Style,
@@ -411,6 +412,16 @@ const ALL_ROWS: [RowSpec; 32] = [
             "monitor pantalla segundo celular panel",
             "monitor screen second display panel",
         ),
+        line: true,
+    },
+    RowSpec {
+        id: RowId::StripColumn,
+        title: tx("Límites en columna", "Stacked limits"),
+        desc: tx(
+            "En la tira, el límite semanal va debajo del de 5 horas. Con dos IA, una queda al lado de la otra.",
+            "In the strip, the weekly limit goes below the 5-hour one. With two AIs, they sit side by side.",
+        ),
+        keywords: ("sesion semana vertical apilar", "session week vertical column"),
         line: true,
     },
     RowSpec {
@@ -730,6 +741,7 @@ enum Action {
     RemoveFav(String),
     ToggleTaskbar(bool),
     ToggleKeepFloating(bool),
+    ToggleStripColumn(bool),
     TogglePinned(bool),
     ToggleMinimized(bool),
     ToggleShowClaude(bool),
@@ -1116,6 +1128,7 @@ fn row_ctrl_size(
         ),
         RowId::Taskbar
         | RowId::KeepFloating
+        | RowId::StripColumn
         | RowId::Pinned
         | RowId::Minimized
         | RowId::ShowClaude
@@ -1540,7 +1553,7 @@ fn compute_layout_in(
         push_header(&mut protos, lang::t("Resultados", "Results").to_string());
         let mut found = 0usize;
         for spec in &ALL_ROWS {
-            if spec.id == RowId::KeepFloating && !settings.taskbar {
+            if matches!(spec.id, RowId::KeepFloating | RowId::StripColumn) && !settings.taskbar {
                 continue;
             }
             if row_matches(spec, &q_folded) {
@@ -1673,6 +1686,7 @@ fn compute_layout_in(
                 push_row(&mut protos, RowId::Taskbar);
                 if settings.taskbar {
                     push_row(&mut protos, RowId::KeepFloating);
+                    push_row(&mut protos, RowId::StripColumn);
                 }
                 push_row(&mut protos, RowId::Pinned);
                 push_row(&mut protos, RowId::Minimized);
@@ -1790,6 +1804,7 @@ fn compute_layout_in(
                             RowId::Favorites => lo.hits.push((ctrl_rect, HitTarget::SaveFavBtn)),
                             RowId::Taskbar
                             | RowId::KeepFloating
+                            | RowId::StripColumn
                             | RowId::Pinned
                             | RowId::Minimized
                             | RowId::ShowClaude
@@ -2470,6 +2485,7 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
                     RowId::Usage => draw_toggle(c, *ctrl_rect, 1.0, false, 0.0, p, k, false),
                     RowId::Taskbar
                     | RowId::KeepFloating
+                    | RowId::StripColumn
                     | RowId::Pinned
                     | RowId::Minimized
                     | RowId::ShowClaude
@@ -2485,6 +2501,7 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
                         let on = match *id {
                             RowId::Taskbar => a.settings.taskbar,
                             RowId::KeepFloating => a.settings.keep_floating,
+                            RowId::StripColumn => a.settings.strip_column,
                             RowId::Pinned => a.settings.pinned,
                             RowId::Minimized => a.settings.minimized,
                             RowId::ShowClaude => a.settings.show_claude,
@@ -4638,6 +4655,9 @@ fn run_action(hwnd: HWND, action: Action) {
                 }
             });
         }
+        Action::ToggleStripColumn(v) => {
+            app::change(|s| s.strip_column = v);
+        }
         Action::TogglePinned(v) => {
             app::change(|s| s.pinned = v);
         }
@@ -5340,6 +5360,7 @@ fn activate_row_key(w: &SettingsWin, id: RowId, settings: &Settings, consent: &C
         RowId::Favorites => Action::SaveFav,
         RowId::Taskbar => Action::ToggleTaskbar(!settings.taskbar),
         RowId::KeepFloating => Action::ToggleKeepFloating(!settings.keep_floating),
+        RowId::StripColumn => Action::ToggleStripColumn(!settings.strip_column),
         RowId::Pinned => Action::TogglePinned(!settings.pinned),
         RowId::Minimized => Action::ToggleMinimized(!settings.minimized),
         RowId::ShowClaude => Action::ToggleShowClaude(!settings.show_claude),
@@ -6927,6 +6948,7 @@ mod tests {
             .collect();
         let tb_idx = row_ids.iter().position(|&id| id == RowId::Taskbar).unwrap();
         assert_eq!(row_ids.get(tb_idx + 1), Some(&RowId::KeepFloating));
+        assert_eq!(row_ids.get(tb_idx + 2), Some(&RowId::StripColumn));
     }
 
     #[test]

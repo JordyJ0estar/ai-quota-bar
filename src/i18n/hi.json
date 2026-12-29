@@ -110,6 +110,8 @@
   "A strip next to the clock with 5-hour and weekly limits for each AI. Hover shows the widget; click keeps it open; right-click opens the menu.": "घड़ी के पास एक पट्टी, जिसमें प्रत्येक AI की 5 घंटे और साप्ताहिक सीमाएँ दिखती हैं। माउस ले जाने पर विजेट दिखता है; क्लिक से खुला रहता है; राइट-क्लिक से मेनू खुलता है।",
   "Also keep floating widget": "फ़्लोटिंग विजेट भी खुला रखें",
   "Keeps the widget visible wherever you place it, even on another monitor. Clicking the strip brings it to front.": "आप विजेट को जहाँ रखते हैं, यह वहीं दिखाई देता रहता है, दूसरे मॉनिटर पर भी। पट्टी पर क्लिक करने से यह सामने आ जाता है।",
+  "Stacked limits": "सीमाएँ एक के नीचे एक",
+  "In the strip, the weekly limit goes below the 5-hour one. With two AIs, they sit side by side.": "पट्टी में साप्ताहिक सीमा 5 घंटे की सीमा के नीचे दिखती है। दो AI होने पर वे साथ-साथ दिखते हैं।",
   "Pin on top of other windows": "अन्य विंडो के ऊपर पिन करें",
   "Keeps the widget above other windows. Unpin it first to hide it to the tray.": "विजेट को अन्य विंडो के ऊपर रखता है। इसे ट्रे में छिपाने के लिए पहले अनपिन करें।",
   "Show minimized": "छोटा करके दिखाएँ",

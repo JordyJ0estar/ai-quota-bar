@@ -37,7 +37,7 @@ use crate::anim::{self, Anims, FAST_MS, FRAME_MS};
 use crate::app;
 use crate::gfx::{self, Align, Bitmap, Canvas, Color, Font, Logo, Rect, Weight};
 use crate::lang;
-use crate::model::{Level, Strip, View};
+use crate::model::{Level, Strip, StripCell, View};
 use crate::util::{self, wide_str};
 
 const STRIP_CLASS: &str = "AIQuotaBarStrip";
@@ -54,6 +54,7 @@ struct StripState {
     shown: bool,
     hovered: bool,
     dark: bool,
+    column: bool,
     dirty: bool,
     available: bool,
     fail_ticks: u32,
@@ -78,6 +79,7 @@ impl StripState {
             shown: false,
             hovered: false,
             dark: true,
+            column: false,
             dirty: true,
             available: true,
             fail_ticks: 0,
@@ -186,6 +188,18 @@ pub fn set_view(view: View) {
     if let Some((x, y)) = need_render {
         render_at(x, y);
     }
+}
+
+/// Límites uno debajo del otro en vez de en una línea; el próximo `tick` redibuja y reubica.
+pub fn set_column(on: bool) {
+    STRIP.with(|s| {
+        let mut st = s.borrow_mut();
+        if st.column != on {
+            st.column = on;
+            st.dirty = true;
+            st.measured = None;
+        }
+    });
 }
 
 pub fn on_taskbar_created() {
@@ -493,6 +507,7 @@ fn render_at(at_x: i32, at_y: i32) {
             h,
             vertical,
             st.dark,
+            st.column,
             hover,
             st.scale,
             st.bar_rect,
@@ -500,7 +515,7 @@ fn render_at(at_x: i32, at_y: i32) {
             timer_op,
         ))
     });
-    let Some((hwnd, w, h, vertical, dark, hover, scale, bar_rect, view, timer_op)) = snap else {
+    let Some((hwnd, w, h, vertical, dark, column, hover, scale, bar_rect, view, timer_op)) = snap else {
         return;
     };
 
@@ -520,6 +535,7 @@ fn render_at(at_x: i32, at_y: i32) {
         bar_h,
         vertical,
         dark,
+        column,
         hover,
         Color::argb(1, 0, 0, 0),
         scale,
@@ -577,14 +593,14 @@ fn render_at(at_x: i32, at_y: i32) {
 }
 
 /// Renderiza la tira horizontal fuera de pantalla sobre un fondo sólido (usado por --bench).
-pub fn render_offscreen(view: &View, dark: bool, bg: Color, scale: f32) -> Bitmap {
+pub fn render_offscreen(view: &View, dark: bool, column: bool, bg: Color, scale: f32) -> Bitmap {
     let bar_h = (48.0 * scale).round();
     let (w, h) = {
         let mut scratch = Bitmap::new(1, 1);
         let c = scratch.canvas();
-        layout_and_draw(None, &c, Some(view), bar_h, false, dark, 0.0, scale)
+        layout_and_draw(None, &c, Some(view), bar_h, false, dark, column, 0.0, scale)
     };
-    render_strip_bitmap(Some(view), w, h, bar_h, false, dark, 0.0, bg, scale)
+    render_strip_bitmap(Some(view), w, h, bar_h, false, dark, column, 0.0, bg, scale)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -595,6 +611,7 @@ fn render_strip_bitmap(
     bar_h: f32,
     vertical: bool,
     dark: bool,
+    column: bool,
     hover: f32,
     bg: Color,
     scale: f32,
@@ -611,6 +628,7 @@ fn render_strip_bitmap(
         bar_h,
         vertical,
         dark,
+        column,
         hover,
         scale,
     );
@@ -640,6 +658,7 @@ fn measure_cached(st: &mut StripState, vertical: bool) -> (i32, i32) {
         bar_h,
         vertical,
         st.dark,
+        st.column,
         0.0,
         st.scale,
     );
@@ -703,6 +722,7 @@ fn layout_and_draw(
     bar_h: f32,
     vertical: bool,
     dark: bool,
+    column: bool,
     hover: f32,
     scale: f32,
 ) -> (i32, i32) {
@@ -876,6 +896,129 @@ fn layout_and_draw(
         }
     }
 
+    let draw_cell = |c: &mut Canvas<'_>, cell: &StripCell, mut x: f32, y: f32, lbl_w: f32, val_w: f32| {
+        c.text(
+            &cell.label,
+            &f,
+            dim,
+            Rect::new(x, y, lbl_w, row_h),
+            Align::Near,
+            Align::Center,
+        );
+        x += lbl_w + lv_gap;
+        if let Some(p) = cell.pct {
+            let my = y + ((row_h - meter_h) / 2.0).round();
+            let level = strip_level_color(cell.level, dark, fg);
+            c.fill_round(Rect::new(x, my, meter_w, meter_h), meter_h / 2.0, track, None);
+            let fill_w = (meter_w * (p as f32 / 100.0).clamp(0.0, 1.0)).round();
+            if fill_w > 0.0 {
+                let fw = fill_w.max(meter_h);
+                c.fill_round(Rect::new(x, my, fw, meter_h), meter_h / 2.0, level, None);
+            }
+        }
+        x += meter_w + lv_gap;
+        c.text(
+            &cell.text,
+            &fb,
+            strip_level_color(cell.level, dark, fg),
+            Rect::new(x, y, val_w, row_h),
+            Align::Far,
+            Align::Center,
+        );
+    };
+
+    if column {
+        // Una IA al lado de otra: logo y tiempo, una raya fina, y los límites uno debajo del otro (como Barra.cs).
+        let group_gap = (16.0 * scale).round();
+        let line_w = scale.round().max(1.0);
+        let lbl_w = lbl_w.iter().copied().fold(0.0, f32::max);
+        let val_w = val_w.iter().copied().fold(0.0, f32::max);
+        let cell_w = lbl_w + lv_gap + meter_w + lv_gap + val_w;
+        let lead_w = |r: &Strip| {
+            let logo_w = if Logo::from_name(&r.name).is_some() {
+                logo_sz
+            } else {
+                mc.measure(&r.name, &f).0
+            };
+            let time_w = if r.time.is_empty() {
+                0.0
+            } else {
+                name_gap + mc.measure(&r.time, &fb).0
+            };
+            (logo_w, time_w)
+        };
+        let content_w: f32 = rows
+            .iter()
+            .map(|r| {
+                let (logo_w, time_w) = lead_w(r);
+                logo_w + time_w + cell_gap + cell_w
+            })
+            .sum::<f32>()
+            + (rows.len() - 1) as f32 * group_gap;
+        let w = (pad + content_w + pad).ceil();
+        let h = bar_h.max(max_cells as f32 * row_h + (4.0 * scale).round()).ceil();
+        if let Some(c) = target {
+            if hover_a > 0 {
+                let inset = (4.0 * scale).round();
+                c.fill_round(
+                    Rect::new(0.0, inset, w, (h - 2.0 * inset).max(1.0)),
+                    (4.0 * scale).round(),
+                    hover_fill,
+                    None,
+                );
+            }
+            let mid = ((h - row_h) / 2.0).round();
+            let mut x = pad;
+            for r in rows {
+                let (logo_w, time_w) = lead_w(r);
+                if let Some(logo) = Logo::from_name(&r.name) {
+                    let ly = ((h - logo_sz) / 2.0).round();
+                    gfx::draw_logo(c, logo, Rect::new(x.round(), ly, logo_sz, logo_sz), dark);
+                } else {
+                    c.text(
+                        &r.name,
+                        &f,
+                        dim,
+                        Rect::new(x, mid, logo_w, row_h),
+                        Align::Near,
+                        Align::Center,
+                    );
+                }
+                x += logo_w;
+                if time_w > 0.0 {
+                    c.text(
+                        &r.time,
+                        &fb,
+                        fg,
+                        Rect::new(x + name_gap, mid, time_w - name_gap, row_h),
+                        Align::Near,
+                        Align::Center,
+                    );
+                    x += time_w;
+                }
+                let line_h = 2.0 * row_h - (4.0 * scale).round();
+                c.fill_round(
+                    Rect::new(
+                        (x + (cell_gap - line_w) / 2.0).round(),
+                        ((h - line_h) / 2.0).round(),
+                        line_w,
+                        line_h,
+                    ),
+                    0.0,
+                    track,
+                    None,
+                );
+                x += cell_gap;
+                let top = ((h - r.cells.len() as f32 * row_h) / 2.0).round();
+                for (j, cell) in r.cells.iter().enumerate() {
+                    draw_cell(c, cell, x, top + j as f32 * row_h, lbl_w, val_w);
+                }
+                x += cell_w + group_gap;
+            }
+        }
+        return (w as i32, h as i32);
+    }
+
     let mut content_w = name_w;
     if time_w > 0.0 {
         content_w += name_gap + time_w;
@@ -929,35 +1072,8 @@ fn layout_and_draw(
             }
             for (j, cell) in r.cells.iter().enumerate() {
                 x += cell_gap;
-                c.text(
-                    &cell.label,
-                    &f,
-                    dim,
-                    Rect::new(x, y, lbl_w[j], row_h),
-                    Align::Near,
-                    Align::Center,
-                );
-                x += lbl_w[j] + lv_gap;
-                if let Some(p) = cell.pct {
-                    let my = y + ((row_h - meter_h) / 2.0).round();
-                    let level = strip_level_color(cell.level, dark, fg);
-                    c.fill_round(Rect::new(x, my, meter_w, meter_h), meter_h / 2.0, track, None);
-                    let fill_w = (meter_w * (p as f32 / 100.0).clamp(0.0, 1.0)).round();
-                    if fill_w > 0.0 {
-                        let fw = fill_w.max(meter_h);
-                        c.fill_round(Rect::new(x, my, fw, meter_h), meter_h / 2.0, level, None);
-                    }
-                }
-                x += meter_w + lv_gap;
-                c.text(
-                    &cell.text,
-                    &fb,
-                    strip_level_color(cell.level, dark, fg),
-                    Rect::new(x, y, val_w[j], row_h),
-                    Align::Far,
-                    Align::Center,
-                );
-                x += val_w[j];
+                draw_cell(c, cell, x, y, lbl_w[j], val_w[j]);
+                x += lbl_w[j] + lv_gap + meter_w + lv_gap + val_w[j];
             }
         }
     }
@@ -1208,7 +1324,6 @@ fn rects_intersect(a: &RECT, b: &RECT) -> bool {
 mod tests {
     use super::*;
     use crate::gfx::Token;
-    use crate::model::StripCell;
 
     fn cell(label: &str, text: &str, level: Level, pct: Option<f64>) -> StripCell {
         StripCell {
@@ -1226,7 +1341,7 @@ mod tests {
         let mc = scratch.canvas();
 
         // Antes de los primeros datos: "Claude …"
-        let (w0, h0) = layout_and_draw(None, &mc, None, 48.0, false, true, 0.0, 1.0);
+        let (w0, h0) = layout_and_draw(None, &mc, None, 48.0, false, true, false, 0.0, 1.0);
         assert!(w0 > 40 && h0 == 48);
 
         // Un proveedor y dos proveedores en horizontal + vertical
@@ -1260,14 +1375,23 @@ mod tests {
             quotas: Vec::new(),
             usage: None,
         };
-        let bmp = render_offscreen(&view, true, Color::from_hex("#202020").unwrap(), 1.0);
+        let bmp = render_offscreen(&view, true, false, Color::from_hex("#202020").unwrap(), 1.0);
         assert!(bmp.width() > 100 && bmp.height() == 48);
 
-        let (wv, hv) = layout_and_draw(None, &mc, Some(&view), 64.0, true, false, 0.0, 1.0);
+        let (wv, hv) = layout_and_draw(None, &mc, Some(&view), 64.0, true, false, false, 0.0, 1.0);
         assert!(wv >= 24 && wv <= 60 && hv > 64);
 
         // Celda sin porcentaje: la tira la dibuja igual (sin medidor) y no se sale del ancho medido.
-        let (wh, _) = layout_and_draw(None, &mc, Some(&view), 48.0, false, true, 0.0, 1.0);
+        let (wh, _) = layout_and_draw(None, &mc, Some(&view), 48.0, false, true, false, 0.0, 1.0);
         assert!(wh > 100);
+
+        // En columna: una sola IA ocupa menos ancho que en línea y todo cabe en el alto de la barra.
+        let mut one = view.clone();
+        one.strip.truncate(1);
+        let (row_w, _) = layout_and_draw(None, &mc, Some(&one), 48.0, false, true, false, 0.0, 1.0);
+        let (col_w, col_h) = layout_and_draw(None, &mc, Some(&one), 48.0, false, true, true, 0.0, 1.0);
+        assert!(col_w < row_w && col_h == 48);
+        let (two_w, two_h) = layout_and_draw(None, &mc, Some(&view), 48.0, false, true, true, 0.0, 1.0);
+        assert!(two_w > col_w && two_h == 48);
     }
 }

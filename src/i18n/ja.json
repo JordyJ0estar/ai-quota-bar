@@ -110,6 +110,8 @@
   "A strip next to the clock with 5-hour and weekly limits for each AI. Hover shows the widget; click keeps it open; right-click opens the menu.": "時計の横に各 AI の5時間・週間の上限を示すミニバーを表示します。カーソルを合わせるとウィジェットを表示し、クリックで開いたままにし、右クリックでメニューを開きます。",
   "Also keep floating widget": "フローティングウィジェットも表示する",
   "Keeps the widget visible wherever you place it, even on another monitor. Clicking the strip brings it to front.": "別のモニターを含め、配置した場所にウィジェットを表示したままにします。ミニバーをクリックすると前面に表示されます。",
+  "Stacked limits": "上限を縦に並べる",
+  "In the strip, the weekly limit goes below the 5-hour one. With two AIs, they sit side by side.": "ミニバーで週間の上限を5時間の上限の下に表示します。AIが2つある場合は横に並びます。",
   "Pin on top of other windows": "他のウィンドウの手前に固定",
   "Keeps the widget above other windows. Unpin it first to hide it to the tray.": "ウィジェットを他のウィンドウより手前に表示します。システムトレイに隠すには先に固定を解除してください。",
   "Show minimized": "最小化して表示",

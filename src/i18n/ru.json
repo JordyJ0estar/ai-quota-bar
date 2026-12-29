@@ -110,6 +110,8 @@
   "A strip next to the clock with 5-hour and weekly limits for each AI. Hover shows the widget; click keeps it open; right-click opens the menu.": "Полоска рядом с часами с 5-часовым и недельным лимитами каждого ИИ. Наведение показывает виджет, щелчок оставляет его открытым, щелчок правой кнопкой открывает меню.",
   "Also keep floating widget": "Также оставлять плавающий виджет",
   "Keeps the widget visible wherever you place it, even on another monitor. Clicking the strip brings it to front.": "Виджет остаётся видимым там, где вы его разместили, даже на другом мониторе. Щелчок по полоске выводит его на передний план.",
+  "Stacked limits": "Лимиты столбцом",
+  "In the strip, the weekly limit goes below the 5-hour one. With two AIs, they sit side by side.": "На полоске недельный лимит показан под 5-часовым. Если ИИ два, они стоят рядом.",
   "Pin on top of other windows": "Закрепить поверх других окон",
   "Keeps the widget above other windows. Unpin it first to hide it to the tray.": "Удерживает виджет поверх других окон. Чтобы скрыть его в трей, сначала открепите.",
   "Show minimized": "Показывать свёрнутым",

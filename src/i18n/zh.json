@@ -110,6 +110,8 @@
   "A strip next to the clock with 5-hour and weekly limits for each AI. Hover shows the widget; click keeps it open; right-click opens the menu.": "时钟旁的状态条，显示各 AI 的 5 小时和每周限额。悬停显示小组件，点击保持打开，右键打开菜单。",
   "Also keep floating widget": "同时保留悬浮小组件",
   "Keeps the widget visible wherever you place it, even on another monitor. Clicking the strip brings it to front.": "让小组件始终显示在你放置的位置，在其他显示器上也同样如此。点击状态条可将其置前。",
+  "Stacked limits": "限额纵向排列",
+  "In the strip, the weekly limit goes below the 5-hour one. With two AIs, they sit side by side.": "在状态条中，每周限额显示在 5 小时限额下方。有两个 AI 时并排显示。",
   "Pin on top of other windows": "置顶于其他窗口上方",
   "Keeps the widget above other windows. Unpin it first to hide it to the tray.": "让小组件始终显示在其他窗口上方。需先取消置顶才能隐藏到托盘。",
   "Show minimized": "最小化显示",

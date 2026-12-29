@@ -356,6 +356,7 @@ pub fn create(initial_view: Option<View>, bench_cb: Option<fn()>) -> HWND {
             *t.borrow_mut() = Some(tr);
         });
         strip::init(hwnd);
+        strip::set_column(app::settings().strip_column);
         if let Some(v) = initial_view {
             strip::set_view(v);
         }
@@ -715,6 +716,7 @@ fn apply_mode() {
         return;
     };
 
+    strip::set_column(s.strip_column);
     if s.taskbar != was_taskbar {
         WIDGET.with(|w| {
             if let Some(st) = w.borrow_mut().as_mut() {
