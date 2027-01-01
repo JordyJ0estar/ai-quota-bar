@@ -994,20 +994,37 @@ fn compare_both(c: QuotaOk, g: QuotaOk, lang: Lang) -> (&'static str, String) {
             }
         }
         None => {
-            let mut advice = lang::pick_for(
-                lang,
-                tx(
-                    "Van parejas: trabaja como siempre.",
-                    "They are about even: work as usual.",
-                ),
-            )
-            .to_string();
+            let mut advice = if claude_brake {
+                let txt = if c.used_week >= CLAUDE_BRAKE_WEEK {
+                    tx(
+                        "Van parejas, pero a Claude casi no le queda cupo semanal: no empieces ahí nada largo por ahora.",
+                        "They are about even, but Claude is almost out of weekly quota: don't start anything long there for now.",
+                    )
+                } else {
+                    tx(
+                        "Van parejas, pero Claude casi agotó sus 5 horas: no empieces ahí nada largo por ahora.",
+                        "They are about even, but Claude has almost used up its 5 hours: don't start anything long there for now.",
+                    )
+                };
+                lang::pick_for(lang, txt).to_string()
+            } else {
+                lang::pick_for(
+                    lang,
+                    tx(
+                        "Van parejas: trabaja como siempre.",
+                        "They are about even: work as usual.",
+                    ),
+                )
+                .to_string()
+            };
             if gemini_brake {
                 advice.push(' ');
                 advice.push_str(gemini_brake_suffix);
-                ("parejas+f", advice)
+                let key = if claude_brake { "parejas+cf" } else { "parejas+f" };
+                (key, advice)
             } else {
-                ("parejas", advice)
+                let key = if claude_brake { "parejas+c" } else { "parejas" };
+                (key, advice)
             }
         }
         Some(Host::Claude) => {
@@ -1328,7 +1345,8 @@ fn build_instruction(
                     ));
                     out.push(' ');
                 }
-                if key == "gemini-critico" {
+                let open_in_ag = matches!(key, "gemini-mucho" | "gemini-critico");
+                if open_in_ag {
                     if reader != Reader::Other {
                         out.push_str(lang::pick_for(lang, already_handed));
                         out.push(' ');
@@ -1337,8 +1355,8 @@ fn build_instruction(
                         out.push_str(lang::pick_for(
                             lang,
                             tx(
-                                "Ante una tarea nueva y grande, primero dile al usuario que la abra en Antigravity, sin leer el proyecto ni armar el plan. Si la abre allá, seguridad, pagos, migraciones y la revisión final quedan anotados para Claude cuando renueve el cupo. Si prefiere seguir aquí:",
-                                "For a big new task, first tell the user to open it in Antigravity, without reading the project or making a plan. If they open it there, security, payments, migrations, and final review are left noted for Claude to handle once quota renews. If they prefer to stay here:",
+                                "Ante una tarea nueva y grande, primero dile al usuario que la abra en Antigravity, sin leer el proyecto ni armar el plan. Si la abre allá, seguridad, pagos, migraciones y la revisión final quedan anotados para Claude. Si prefiere seguir aquí:",
+                                "For a big new task, first tell the user to open it in Antigravity, without reading the project or making a plan. If they open it there, security, payments, migrations, and final review are left noted for Claude to handle. If they prefer to stay here:",
                             ),
                         ));
                         out.push(' ');
@@ -1346,8 +1364,8 @@ fn build_instruction(
                         out.push_str(lang::pick_for(
                             lang,
                             tx(
-                                "Ante una tarea nueva y grande, primero dile al usuario que la abra en Antigravity, sin leer el proyecto ni armar el plan. Si la abre allá, seguridad, pagos, migraciones y la revisión final quedan anotados para Claude cuando renueve el cupo. Si prefiere seguir aquí, sigue como siempre; no pases la tarea ni envíes su código sin su permiso, y no interrumpas algo a medias.",
-                                "For a big new task, first tell the user to open it in Antigravity, without reading the project or making a plan. If they open it there, security, payments, migrations, and final review are left noted for Claude to handle once quota renews. If they prefer to stay here, continue as usual; don't hand the task off or send their code without permission, and don't interrupt work in progress.",
+                                "Ante una tarea nueva y grande, primero dile al usuario que la abra en Antigravity, sin leer el proyecto ni armar el plan. Si la abre allá, seguridad, pagos, migraciones y la revisión final quedan anotados para Claude. Si prefiere seguir aquí, sigue como siempre; no pases la tarea ni envíes su código sin su permiso, y no interrumpas algo a medias.",
+                                "For a big new task, first tell the user to open it in Antigravity, without reading the project or making a plan. If they open it there, security, payments, migrations, and final review are left noted for Claude to handle. If they prefer to stay here, continue as usual; don't hand the task off or send their code without permission, and don't interrupt work in progress.",
                             ),
                         ));
                         return out;
@@ -1371,7 +1389,7 @@ fn build_instruction(
                             cli.to_string(),
                         ],
                     ));
-                    if reader != Reader::Other && key != "gemini-critico" {
+                    if reader != Reader::Other && !open_in_ag {
                         out.push(' ');
                         out.push_str(lang::pick_for(lang, already_handed));
                     }
@@ -2496,11 +2514,12 @@ mod tests {
         s_off.ai_advice = false;
         let base = "Díselo al usuario en una línea antes de responder.";
 
-        // Claude host: solo pasa cuando gana Gemini (gemini / gemini-mucho).
-        for key in ["gemini", "gemini-mucho"] {
-            let ask = build_instruction(Reader::Claude, key, &s_on, false, Lang::Es);
-            let dir = build_instruction(Reader::Claude, key, &s_on, true, Lang::Es);
+        // Claude host: con gemini a secas pregunta o delega normal.
+        {
+            let ask = build_instruction(Reader::Claude, "gemini", &s_on, false, Lang::Es);
+            let dir = build_instruction(Reader::Claude, "gemini", &s_on, true, Lang::Es);
             assert!(ask.contains("Gemini en Antigravity"));
+            assert!(!ask.contains("abra en Antigravity"));
             assert!(!ask.contains("agy -p"));
             assert!(!ask.contains("Si tú eres"));
             assert!(dir.contains(CMD_GEMINI));
@@ -2509,10 +2528,11 @@ mod tests {
             assert!(dir.contains("sin pasarlo a otra IA"));
             assert!(dir.contains("Espera a que termine antes de dar la tarea por hecha. Si agy falla, no está instalado o no se permite ejecutarlo, no busques otra forma de lanzarlo: haz tú la tarea y dilo."));
             assert!(dir.ends_with("Si esta tarea ya te la encargó otra IA, hazla tú."));
+            assert!(!dir.contains("abra en Antigravity"));
             assert!(!dir.contains("Si tú eres"));
-            assert_eq!(build_instruction(Reader::Claude, key, &s_off, true, Lang::Es), base);
+            assert_eq!(build_instruction(Reader::Claude, "gemini", &s_off, true, Lang::Es), base);
         }
-        for key in ["claude", "claude+f", "parejas", "parejas+f", "gemini-freno", "claude-freno", "sin", "sola"] {
+        for key in ["claude", "claude+f", "parejas", "parejas+f", "parejas+c", "parejas+cf", "gemini-freno", "claude-freno", "sin", "sola"] {
             assert_eq!(build_instruction(Reader::Claude, key, &s_on, false, Lang::Es), base);
             assert_eq!(build_instruction(Reader::Claude, key, &s_on, true, Lang::Es), base);
         }
@@ -2533,19 +2553,21 @@ mod tests {
             assert!(!dir.contains("Si tú eres"));
             assert_eq!(build_instruction(Reader::Antigravity, key, &s_off, true, Lang::Es), base);
         }
-        for key in ["gemini", "gemini-mucho", "parejas", "parejas+f", "gemini-freno", "claude-freno", "sin", "sola"] {
+        for key in ["gemini", "gemini-mucho", "parejas", "parejas+f", "parejas+c", "parejas+cf", "gemini-freno", "claude-freno", "sin", "sola"] {
             assert_eq!(build_instruction(Reader::Antigravity, key, &s_on, false, Lang::Es), base);
             assert_eq!(build_instruction(Reader::Antigravity, key, &s_on, true, Lang::Es), base);
         }
 
         // Host «otro»: cualquier ganadora es «la otra IA», antepone el aviso y no duplica el cierre.
-        for key in ["gemini", "gemini-mucho"] {
-            let ask = build_instruction(Reader::Other, key, &s_on, false, Lang::Es);
-            let dir = build_instruction(Reader::Other, key, &s_on, true, Lang::Es);
+        {
+            let ask = build_instruction(Reader::Other, "gemini", &s_on, false, Lang::Es);
+            let dir = build_instruction(Reader::Other, "gemini", &s_on, true, Lang::Es);
             assert!(ask.contains("Si tú eres Gemini, o esta tarea ya te la encargó otra IA, hazla tú y no la pases. Si no:"));
             assert!(ask.contains("Gemini en Antigravity"));
+            assert!(!ask.contains("abra en Antigravity"));
             assert!(dir.contains("Si tú eres Gemini, o esta tarea ya te la encargó otra IA, hazla tú y no la pases. Si no:"));
             assert!(dir.contains(CMD_GEMINI));
+            assert!(!dir.contains("abra en Antigravity"));
             assert!(!dir.ends_with("Si esta tarea ya te la encargó otra IA, hazla tú."));
         }
         for key in ["claude", "claude+f"] {
@@ -2557,30 +2579,46 @@ mod tests {
             assert!(dir.contains(CMD_CLAUDE));
             assert!(!dir.ends_with("Si esta tarea ya te la encargó otra IA, hazla tú."));
         }
-        for key in ["parejas", "gemini-freno", "claude-freno", "sin", "sola"] {
+        for key in ["parejas", "parejas+f", "parejas+c", "parejas+cf", "gemini-freno", "claude-freno", "sin", "sola"] {
             assert_eq!(build_instruction(Reader::Other, key, &s_on, true, Lang::Es), base);
         }
 
-        // Claude host con gemini-critico: primero la excepción, luego pide abrir en Antigravity sin leer ni planificar.
-        let crit_ask = build_instruction(Reader::Claude, "gemini-critico", &s_on, false, Lang::Es);
-        let crit_dir = build_instruction(Reader::Claude, "gemini-critico", &s_on, true, Lang::Es);
+        // Claude host con gemini-mucho y gemini-critico: primero la excepción, luego pide abrir en Antigravity sin leer ni planificar.
         let exc = "Si esta tarea ya te la encargó otra IA, hazla tú.";
         let ask_open = "Ante una tarea nueva";
-        for txt in [&crit_ask, &crit_dir] {
-            assert_eq!(txt.matches(exc).count(), 1, "texto: {txt}");
-            assert!(
-                txt.find(exc).unwrap() < txt.find(ask_open).unwrap(),
-                "excepción fuera de orden: {txt}"
-            );
-            assert!(txt.contains("abra en Antigravity, sin leer el proyecto ni armar el plan"));
-            assert!(txt.contains("Si la abre allá, seguridad, pagos"));
-            assert!(!txt.contains("siguen siendo de Claude"));
+        for key in ["gemini-mucho", "gemini-critico"] {
+            let ask = build_instruction(Reader::Claude, key, &s_on, false, Lang::Es);
+            let dir = build_instruction(Reader::Claude, key, &s_on, true, Lang::Es);
+            for txt in [&ask, &dir] {
+                assert_eq!(txt.matches(exc).count(), 1, "texto: {txt}");
+                assert!(
+                    txt.find(exc).unwrap() < txt.find(ask_open).unwrap(),
+                    "excepción fuera de orden: {txt}"
+                );
+                assert!(txt.contains("abra en Antigravity, sin leer el proyecto ni armar el plan"));
+                assert!(txt.contains("Si la abre allá, seguridad, pagos, migraciones y la revisión final quedan anotados para Claude."));
+                assert!(!txt.contains("cuando renueve el cupo"));
+                assert!(!txt.contains("siguen siendo de Claude"));
+            }
+            assert!(!ask.contains("agy -p"));
+            assert!(dir.contains("Si prefiere seguir aquí:"));
+            assert!(dir.contains(CMD_GEMINI));
+            assert!(!dir.ends_with(exc));
+            assert_eq!(build_instruction(Reader::Claude, key, &s_off, true, Lang::Es), base);
         }
-        assert!(!crit_ask.contains("agy -p"));
-        assert!(crit_dir.contains("Si prefiere seguir aquí:"));
-        assert!(crit_dir.contains(CMD_GEMINI));
-        assert!(!crit_dir.ends_with(exc));
-        assert_eq!(build_instruction(Reader::Claude, "gemini-critico", &s_off, true, Lang::Es), base);
+        assert_eq!(
+            build_instruction(Reader::Claude, "gemini-mucho", &s_on, false, Lang::Es),
+            build_instruction(Reader::Claude, "gemini-critico", &s_on, false, Lang::Es),
+        );
+        assert_eq!(
+            build_instruction(Reader::Claude, "gemini-mucho", &s_on, true, Lang::Es),
+            build_instruction(Reader::Claude, "gemini-critico", &s_on, true, Lang::Es),
+        );
+        for handoff in [false, true] {
+            let en = build_instruction(Reader::Claude, "gemini-mucho", &s_on, handoff, Lang::En);
+            assert!(en.contains("left noted for Claude to handle."));
+            assert!(!en.contains("once quota renews"));
+        }
 
         // Antigravity host con gemini-critico: trabaja ahí y no pasa tareas a Claude.
         for handoff in [false, true] {
@@ -2591,18 +2629,31 @@ mod tests {
         }
         assert_eq!(build_instruction(Reader::Antigravity, "gemini-critico", &s_off, true, Lang::Es), base);
 
-        // Host «otro» con gemini-critico: protege si es Gemini y si no aplica instrucción crítica.
-        let oth_ask = build_instruction(Reader::Other, "gemini-critico", &s_on, false, Lang::Es);
-        let oth_dir = build_instruction(Reader::Other, "gemini-critico", &s_on, true, Lang::Es);
-        assert!(oth_ask.contains("Si tú eres Gemini, o esta tarea ya te la encargó otra IA, hazla tú y no la pases. Si no:"));
-        assert!(oth_ask.contains("abra en Antigravity, sin leer el proyecto ni armar el plan"));
-        assert!(oth_ask.contains("Si la abre allá, seguridad, pagos"));
-        assert!(!oth_ask.contains("siguen siendo de Claude"));
-        assert!(oth_dir.contains("Si tú eres Gemini, o esta tarea ya te la encargó otra IA, hazla tú y no la pases. Si no:"));
-        assert!(oth_dir.contains("Si la abre allá, seguridad, pagos"));
-        assert!(!oth_dir.contains("siguen siendo de Claude"));
-        assert!(oth_dir.contains(CMD_GEMINI));
-        assert!(!oth_dir.ends_with("Si esta tarea ya te la encargó otra IA, hazla tú."));
+        // Host «otro» con gemini-mucho y gemini-critico: protege si es Gemini y si no aplica instrucción de abrir en Antigravity.
+        for key in ["gemini-mucho", "gemini-critico"] {
+            let oth_ask = build_instruction(Reader::Other, key, &s_on, false, Lang::Es);
+            let oth_dir = build_instruction(Reader::Other, key, &s_on, true, Lang::Es);
+            assert!(oth_ask.contains("Si tú eres Gemini, o esta tarea ya te la encargó otra IA, hazla tú y no la pases. Si no:"));
+            assert!(oth_ask.contains("abra en Antigravity, sin leer el proyecto ni armar el plan"));
+            assert!(oth_ask.contains("Si la abre allá, seguridad, pagos, migraciones y la revisión final quedan anotados para Claude."));
+            assert!(!oth_ask.contains("cuando renueve el cupo"));
+            assert!(!oth_ask.contains("siguen siendo de Claude"));
+            assert!(!oth_ask.contains(exc));
+            assert!(oth_dir.contains("Si tú eres Gemini, o esta tarea ya te la encargó otra IA, hazla tú y no la pases. Si no:"));
+            assert!(oth_dir.contains("Si la abre allá, seguridad, pagos, migraciones y la revisión final quedan anotados para Claude."));
+            assert!(!oth_dir.contains("cuando renueve el cupo"));
+            assert!(!oth_dir.contains("siguen siendo de Claude"));
+            assert!(oth_dir.contains(CMD_GEMINI));
+            assert!(!oth_dir.contains(exc));
+        }
+        assert_eq!(
+            build_instruction(Reader::Other, "gemini-mucho", &s_on, false, Lang::Es),
+            build_instruction(Reader::Other, "gemini-critico", &s_on, false, Lang::Es),
+        );
+        assert_eq!(
+            build_instruction(Reader::Other, "gemini-mucho", &s_on, true, Lang::Es),
+            build_instruction(Reader::Other, "gemini-critico", &s_on, true, Lang::Es),
+        );
     }
 
     #[test]
@@ -3177,5 +3228,137 @@ mod tests {
         assert_eq!(n_low.key, "gemini");
         assert_eq!(n_high.key, n_low.key);
         assert_eq!(n_high.line, n_low.line);
+    }
+
+    #[test]
+    fn even_with_claude_brake_5h_week_both_and_stale() {
+        let env = TempEnv::new("even-claude-brake");
+        let tz = LocalTz::current();
+        let now = util::parse_iso_ms("2026-12-29T23:00:00Z").unwrap();
+        let r3d = now + (3.0 * DAY_MS) as i64;
+        let r3d_iso = util::format_iso_utc(r3d);
+        let s = Settings::default();
+        let c = full_consent();
+
+        // Parejas sin freno -> "parejas".
+        env.write_claude_cache(now, 50.0, 50.0, Some(&r3d_iso), None);
+        env.write_gemini_cache(now, 50.0, 50.0, Some(r3d));
+        let n_even = compute_notice(&env.paths, &s, &c, Lang::Es, &tz, now).unwrap();
+        assert_eq!(n_even.key, "parejas");
+        assert!(n_even.line.ends_with("Van parejas: trabaja como siempre."));
+
+        // Parejas con Claude a 95 % de 5 h -> "parejas+c" y texto de 5 horas.
+        env.write_claude_cache(now, 95.0, 50.0, Some(&r3d_iso), None);
+        env.write_gemini_cache(now, 50.0, 50.0, Some(r3d));
+        let n_5h = compute_notice(&env.paths, &s, &c, Lang::Es, &tz, now).unwrap();
+        assert_eq!(n_5h.key, "parejas+c");
+        assert!(n_5h
+            .line
+            .ends_with("Van parejas, pero Claude casi agotó sus 5 horas: no empieces ahí nada largo por ahora."));
+        let n_5h_en = compute_notice(&env.paths, &s, &c, Lang::En, &tz, now).unwrap();
+        assert!(n_5h_en
+            .line
+            .ends_with("They are about even, but Claude has almost used up its 5 hours: don't start anything long there for now."));
+        assert!(winner_of(n_5h.key).is_none());
+
+        // Parejas con semana >= 95 % en Claude y Gemini sin freno (mismo margen) -> "parejas+c" y texto semanal (manda semanal si 5 h también >= 85 %).
+        let c_short = util::format_iso_utc(now + (0.2 * DAY_MS) as i64);
+        let g_long = now + (2.0 * DAY_MS) as i64;
+        env.write_claude_cache(now, 95.0, 95.0, Some(&c_short), None);
+        env.write_gemini_cache(now, 10.0, 50.0, Some(g_long));
+        let n_wk_only = compute_notice(&env.paths, &s, &c, Lang::Es, &tz, now).unwrap();
+        assert_eq!(n_wk_only.key, "parejas+c");
+        assert!(n_wk_only
+            .line
+            .ends_with("Van parejas, pero a Claude casi no le queda cupo semanal: no empieces ahí nada largo por ahora."));
+        let n_wk_only_en = compute_notice(&env.paths, &s, &c, Lang::En, &tz, now).unwrap();
+        assert!(n_wk_only_en
+            .line
+            .ends_with("They are about even, but Claude is almost out of weekly quota: don't start anything long there for now."));
+
+        // Parejas con semana >= 95 % en ambos lados parejos -> "parejas+cf", texto semanal + sufijo Gemini.
+        env.write_claude_cache(now, 95.0, 95.0, Some(&r3d_iso), None);
+        env.write_gemini_cache(now, 10.0, 95.0, Some(r3d));
+        let n_both_wk = compute_notice(&env.paths, &s, &c, Lang::Es, &tz, now).unwrap();
+        assert_eq!(n_both_wk.key, "parejas+cf");
+        assert!(n_both_wk.line.ends_with(
+            "Van parejas, pero a Claude casi no le queda cupo semanal: no empieces ahí nada largo por ahora. Gemini está casi sin cupo: no le pases trabajo."
+        ));
+        assert!(winner_of(n_both_wk.key).is_none());
+
+        // Parejas con los dos frenados por 5 h -> "parejas+cf", texto 5 h + sufijo Gemini.
+        env.write_claude_cache(now, 95.0, 50.0, Some(&r3d_iso), None);
+        env.write_gemini_cache(now, 90.0, 50.0, Some(r3d));
+        let n_both_5h = compute_notice(&env.paths, &s, &c, Lang::Es, &tz, now).unwrap();
+        assert_eq!(n_both_5h.key, "parejas+cf");
+        assert!(n_both_5h.line.ends_with(
+            "Van parejas, pero Claude casi agotó sus 5 horas: no empieces ahí nada largo por ahora. Gemini está casi sin cupo: no le pases trabajo."
+        ));
+
+        // Con dato viejo de Claude nada cambia (sigue "sin" aunque ambos tengan semana >= 95 % o 5 h >= 95 %).
+        env.write_claude_cache(now - 35 * 60_000, 95.0, 95.0, Some(&r3d_iso), None);
+        env.write_gemini_cache(now, 10.0, 95.0, Some(r3d));
+        let n_stale_wk = compute_notice(&env.paths, &s, &c, Lang::Es, &tz, now).unwrap();
+        assert_eq!(n_stale_wk.key, "sin");
+        assert!(n_stale_wk
+            .line
+            .contains("Sin recomendación: falta un dato reciente de Claude."));
+
+        env.write_claude_cache(now - 35 * 60_000, 95.0, 50.0, Some(&r3d_iso), None);
+        env.write_gemini_cache(now, 10.0, 50.0, Some(r3d));
+        let n_stale_5h = compute_notice(&env.paths, &s, &c, Lang::Es, &tz, now).unwrap();
+        assert_eq!(n_stale_5h.key, "sin");
+    }
+
+    #[test]
+    fn open_session_parejas_to_parejas_c_alerts_once_like_parejas_f() {
+        let env = TempEnv::new("parejas-c-session");
+        let tz = LocalTz::current();
+        let now = util::parse_iso_ms("2026-12-29T23:00:00Z").unwrap();
+        let r3d = now + (3.0 * DAY_MS) as i64;
+        let r3d_iso = util::format_iso_utc(r3d);
+        let s = Settings::default();
+        let c = full_consent();
+
+        // Sesión 1: parejas -> parejas+c en Claude Code y Antigravity.
+        env.write_claude_cache(now, 50.0, 50.0, Some(&r3d_iso), None);
+        env.write_gemini_cache(now, 50.0, 50.0, Some(r3d));
+        let start_c = json!({"hook_event_name": "SessionStart", "session_id": "s-pc"}).to_string();
+        let prompt_c = json!({"hook_event_name": "UserPromptSubmit", "session_id": "s-pc", "prompt": "hola"}).to_string();
+        let ag_c = json!({"conversationId": "ag-pc", "invocationNum": 0}).to_string();
+
+        assert!(handle_hook(Host::Claude, &start_c, &env.paths, &s, &c, Lang::Es, &tz, now, false, false).is_some());
+        assert!(handle_hook(Host::Claude, &prompt_c, &env.paths, &s, &c, Lang::Es, &tz, now, false, false).is_some());
+        assert!(handle_hook(Host::Antigravity, &ag_c, &env.paths, &s, &c, Lang::Es, &tz, now, false, false).is_some());
+
+        // Sesión 2: parejas -> parejas+f para comparar el mismo comportamiento.
+        let start_f = json!({"hook_event_name": "SessionStart", "session_id": "s-pf"}).to_string();
+        let prompt_f = json!({"hook_event_name": "UserPromptSubmit", "session_id": "s-pf", "prompt": "hola"}).to_string();
+        assert!(handle_hook(Host::Claude, &start_f, &env.paths, &s, &c, Lang::Es, &tz, now, false, false).is_some());
+        assert!(handle_hook(Host::Claude, &prompt_f, &env.paths, &s, &c, Lang::Es, &tz, now, false, false).is_some());
+
+        // Cambio a parejas+c: avisa una vez en ambos hosts y no se repite.
+        env.write_claude_cache(now, 95.0, 50.0, Some(&r3d_iso), None);
+        env.write_gemini_cache(now, 50.0, 50.0, Some(r3d));
+        let out_pc = handle_hook(Host::Claude, &prompt_c, &env.paths, &s, &c, Lang::Es, &tz, now, false, false).unwrap();
+        let v_pc: Value = serde_json::from_str(&out_pc).unwrap();
+        assert!(v_pc["systemMessage"].as_str().unwrap().contains("casi agotó sus 5 horas"));
+        let ctx_pc = v_pc["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+        assert!(ctx_pc.contains("casi agotó sus 5 horas"));
+        assert!(!ctx_pc.contains("Antigravity"));
+        assert!(handle_hook(Host::Claude, &prompt_c, &env.paths, &s, &c, Lang::Es, &tz, now, false, false).is_none());
+
+        let out_ag_pc = handle_hook(Host::Antigravity, &ag_c, &env.paths, &s, &c, Lang::Es, &tz, now, false, false).unwrap();
+        assert!(out_ag_pc.contains("casi agotó sus 5 horas"));
+        assert!(handle_hook(Host::Antigravity, &ag_c, &env.paths, &s, &c, Lang::Es, &tz, now, false, false).is_none());
+
+        // Cambio a parejas+f en la sesión 2: mismo patrón (systemMessage + additionalContext, luego None).
+        env.write_claude_cache(now, 50.0, 50.0, Some(&r3d_iso), None);
+        env.write_gemini_cache(now, 90.0, 50.0, Some(r3d));
+        let out_pf = handle_hook(Host::Claude, &prompt_f, &env.paths, &s, &c, Lang::Es, &tz, now, false, false).unwrap();
+        let v_pf: Value = serde_json::from_str(&out_pf).unwrap();
+        assert!(v_pf["systemMessage"].is_string());
+        assert!(v_pf["hookSpecificOutput"]["additionalContext"].is_string());
+        assert!(handle_hook(Host::Claude, &prompt_f, &env.paths, &s, &c, Lang::Es, &tz, now, false, false).is_none());
     }
 }
