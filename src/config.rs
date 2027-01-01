@@ -154,6 +154,8 @@ pub struct Settings {
     pub notify: bool,
     pub notify_at: [u8; 2],
     pub notify_pace: bool,
+    pub ai_advice: bool,
+    pub ai_change: bool,
     pub check_updates: bool,
     pub hotkeys: [Option<Hotkey>; hotkeys::COUNT],
     pub colors: HashMap<String, String>,
@@ -182,6 +184,8 @@ impl Default for Settings {
             notify: true,
             notify_at: [80, 95],
             notify_pace: true,
+            ai_advice: true,
+            ai_change: true,
             check_updates: true,
             hotkeys: [None; hotkeys::COUNT],
             colors: HashMap::new(),
@@ -337,6 +341,12 @@ impl Settings {
         if let Some(b) = obj.get("notifyPace").and_then(|v| v.as_bool()) {
             s.notify_pace = b;
         }
+        if let Some(b) = obj.get("aiAdvice").and_then(|v| v.as_bool()) {
+            s.ai_advice = b;
+        }
+        if let Some(b) = obj.get("aiChange").and_then(|v| v.as_bool()) {
+            s.ai_change = b;
+        }
         if let Some(b) = obj.get("checkUpdates").and_then(|v| v.as_bool()) {
             s.check_updates = b;
         }
@@ -436,6 +446,8 @@ impl Settings {
             Value::Array(self.notify_at.iter().map(|&n| Value::from(n)).collect()),
         );
         m.insert("notifyPace".to_string(), Value::Bool(self.notify_pace));
+        m.insert("aiAdvice".to_string(), Value::Bool(self.ai_advice));
+        m.insert("aiChange".to_string(), Value::Bool(self.ai_change));
         m.insert("checkUpdates".to_string(), Value::Bool(self.check_updates));
         let mut hk_map = Map::new();
         for (&k, hk) in hotkeys::JSON_KEYS.iter().zip(self.hotkeys.iter()) {
@@ -509,6 +521,8 @@ pub struct Consent {
     pub plan: bool,
     pub gemini: bool,
     pub names: bool,
+    pub handoff: bool,
+    pub share_file: bool,
 }
 
 impl Consent {
@@ -565,6 +579,8 @@ impl Consent {
         c.plan = obj.get("plan").and_then(|v| v.as_bool()) == Some(true);
         c.gemini = obj.get("gemini").and_then(|v| v.as_bool()) == Some(true);
         c.names = obj.get("names").and_then(|v| v.as_bool()) == Some(true);
+        c.handoff = obj.get("handoff").and_then(|v| v.as_bool()) == Some(true);
+        c.share_file = obj.get("shareFile").and_then(|v| v.as_bool()) == Some(true);
         c
     }
 
@@ -575,6 +591,8 @@ impl Consent {
         m.insert("plan".to_string(), Value::Bool(self.plan));
         m.insert("gemini".to_string(), Value::Bool(self.gemini));
         m.insert("names".to_string(), Value::Bool(self.names));
+        m.insert("handoff".to_string(), Value::Bool(self.handoff));
+        m.insert("shareFile".to_string(), Value::Bool(self.share_file));
         m.insert("at".to_string(), Value::String(format_iso_utc(now_ms())));
         let bytes = serde_json::to_vec(&Value::Object(m))
             .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
@@ -594,6 +612,7 @@ impl Consent {
             let _ = fs::remove_file(paths.file(name));
             let _ = fs::remove_file(paths.file(&format!("{}.tmp", name)));
         }
+        crate::ai_notice::remove_all(paths);
     }
 }
 
@@ -790,12 +809,16 @@ mod tests {
         assert!(s.notify);
         assert_eq!(s.notify_at, [80, 95]);
         assert!(s.notify_pace);
+        assert!(s.ai_advice);
+        assert!(s.ai_change);
         assert!(s.check_updates);
         assert_eq!(s.hotkeys, [None; hotkeys::COUNT]);
 
         s.notify = false;
         s.notify_at = [70, 90];
         s.notify_pace = false;
+        s.ai_advice = false;
+        s.ai_change = false;
         s.check_updates = false;
         s.hotkeys = [
             Hotkey::parse("Ctrl+Alt+F9"),
@@ -809,6 +832,8 @@ mod tests {
         assert!(!loaded.notify);
         assert_eq!(loaded.notify_at, [70, 90]);
         assert!(!loaded.notify_pace);
+        assert!(!loaded.ai_advice);
+        assert!(!loaded.ai_change);
         assert!(!loaded.check_updates);
         assert_eq!(loaded.hotkeys, s.hotkeys);
 
@@ -830,11 +855,20 @@ mod tests {
         assert!(partial.notify);
         assert_eq!(partial.notify_at, [80, 85]);
         assert!(partial.notify_pace);
+        assert!(partial.ai_advice);
+        assert!(partial.ai_change);
 
-        // Valores inválidos para notifyPace vuelven al defecto (true).
-        for bad in [r#"{"notifyPace": "no"}"#, r#"{"notifyPace": 0}"#, r#"{"notifyPace": null}"#] {
+        // Valores inválidos para notifyPace / aiAdvice / aiChange vuelven al defecto (true).
+        for bad in [
+            r#"{"notifyPace": "no", "aiAdvice": "no", "aiChange": "no"}"#,
+            r#"{"notifyPace": 0, "aiAdvice": 0, "aiChange": 0}"#,
+            r#"{"notifyPace": null, "aiAdvice": null, "aiChange": null}"#,
+        ] {
             fs::write(&file, bad).unwrap();
-            assert!(Settings::load(&file).notify_pace);
+            let loaded_bad = Settings::load(&file);
+            assert!(loaded_bad.notify_pace);
+            assert!(loaded_bad.ai_advice);
+            assert!(loaded_bad.ai_change);
         }
 
         // Valores fuera de rango, no múltiplos de 5 o largo distinto vuelven al defecto.
@@ -1117,27 +1151,53 @@ mod tests {
         };
 
         assert!(!Consent::default().names);
+        assert!(!Consent::default().handoff);
+        assert!(!Consent::default().share_file);
         assert!(!Consent::load(&paths).names);
+        assert!(!Consent::load(&paths).handoff);
+        assert!(!Consent::load(&paths).share_file);
 
-        // Archivo previo sin clave "names" -> false.
+        // Archivo previo sin claves "names", "handoff" ni "shareFile" -> false.
         fs::write(
             paths.file("consent.json"),
             r#"{"usage":true,"account":true,"plan":false,"gemini":true}"#,
         )
         .unwrap();
         let legacy = Consent::load(&paths);
-        assert!(legacy.usage && legacy.account && !legacy.plan && legacy.gemini && !legacy.names);
+        assert!(
+            legacy.usage
+                && legacy.account
+                && !legacy.plan
+                && legacy.gemini
+                && !legacy.names
+                && !legacy.handoff
+                && !legacy.share_file
+        );
 
-        // Guardado y recarga con names = true y names = false.
+        // Valores no booleanos en "handoff" / "shareFile" -> carga estricta false.
+        fs::write(
+            paths.file("consent.json"),
+            r#"{"usage":true,"handoff":"true","shareFile":1}"#,
+        )
+        .unwrap();
+        let strict = Consent::load(&paths);
+        assert!(!strict.handoff && !strict.share_file);
+
+        // Guardado y recarga con names, handoff y shareFile en true y en false.
         let mut c = legacy;
         c.names = true;
+        c.handoff = true;
+        c.share_file = true;
         c.save(&paths).unwrap();
         let loaded = Consent::load(&paths);
-        assert!(loaded.names && loaded.usage && loaded.gemini);
+        assert!(loaded.names && loaded.handoff && loaded.share_file && loaded.usage && loaded.gemini);
 
         c.names = false;
+        c.handoff = false;
+        c.share_file = false;
         c.save(&paths).unwrap();
-        assert!(!Consent::load(&paths).names);
+        let reloaded = Consent::load(&paths);
+        assert!(!reloaded.names && !reloaded.handoff && !reloaded.share_file);
 
         Consent::revoke(&paths);
         assert!(!paths.file("consent.json").exists());

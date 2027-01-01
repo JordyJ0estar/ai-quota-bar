@@ -2379,6 +2379,7 @@ unsafe extern "system" fn widget_wnd_proc(
                 settings_ui::set_usage(usage);
                 if !app::is_bench() {
                     check_notices(&quotas);
+                    crate::ai_notice::sync_shared_if_enabled();
                 }
             }
             0

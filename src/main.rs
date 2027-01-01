@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 // Punto de entrada de AI Quota Bar: instancia única, permisos, hilo de datos, bucle de mensajes y --bench.
+mod ai_notice;
 mod anim;
 #[allow(dead_code)]
 mod app;
@@ -284,10 +285,25 @@ impl Drop for OwnedHandle {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|s| s.as_str()) == Some("--hook") {
+        ai_notice::run_hook(args.get(2).map(|s| s.as_str()));
+        return;
+    }
+    // Cursor puede lanzar hooks de ~/.claude/settings.json ignorando args: nunca abrir el widget.
+    if args.len() <= 1
+        && ai_notice::should_exit_as_rogue_hook(
+            false,
+            std::env::var_os("CURSOR_VERSION").is_some_and(|v| !v.is_empty()),
+            std::env::var_os("CLAUDE_PROJECT_DIR").is_some_and(|v| !v.is_empty()),
+            ai_notice::stdin_is_pipe(),
+        )
+    {
+        return;
+    }
     lang::apply("auto");
     util::init_app_dark_mode();
     let started = Instant::now();
-    let args: Vec<String> = std::env::args().collect();
 
     if let Some(pos) = args.iter().position(|a| a == "--gfx-test") {
         let out_dir = match args.get(pos + 1) {
@@ -451,6 +467,11 @@ fn main() {
     lang::apply(&settings.language);
     app::init(settings, consent.clone(), is_bench);
     sync_policy();
+    if !is_bench && consent.usage {
+        if let Ok(exe) = std::env::current_exe() {
+            ai_notice::refresh_paths(&paths, &exe);
+        }
+    }
 
     let icc = INITCOMMONCONTROLSEX {
         dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
@@ -1398,6 +1419,8 @@ mod tests {
             plan: true,
             gemini: false,
             names: false,
+            handoff: false,
+            share_file: false,
         };
         let c2 = Consent {
             usage: true,
@@ -1405,6 +1428,8 @@ mod tests {
             plan: true,
             gemini: true,
             names: false,
+            handoff: false,
+            share_file: false,
         };
         let s1 = Show {
             claude: true,

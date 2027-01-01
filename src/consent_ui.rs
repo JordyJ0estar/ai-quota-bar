@@ -132,6 +132,8 @@ impl View {
             plan: shown(Kind::Plan),
             gemini: shown(Kind::Gemini),
             names: shown(Kind::Names),
+            handoff: false,
+            share_file: false,
         }
     }
 }

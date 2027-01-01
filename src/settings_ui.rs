@@ -6,7 +6,9 @@ use std::mem::{size_of, zeroed};
 use std::ptr;
 use std::time::Instant;
 
-use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{
+    GlobalFree, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, ClientToScreen, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW,
@@ -17,7 +19,13 @@ use windows_sys::Win32::Graphics::Gdi::{
     LOGPIXELSY, MONITORINFO, MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SRCCOPY,
     TRANSPARENT,
 };
+use windows_sys::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Memory::{
+    GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
+};
 use windows_sys::Win32::UI::Controls::{
     EM_GETRECT, EM_LIMITTEXT, EM_SETCUEBANNER, WM_MOUSELEAVE,
 };
@@ -44,7 +52,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     HTCLIENT, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IMAGE_ICON, LR_DEFAULTSIZE,
     LR_SHARED, SWP_FRAMECHANGED, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNA, SW_SHOWNORMAL,
-    TPM_LEFTALIGN, TPM_TOPALIGN, TPM_VERTICAL, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND,
+    TPM_LEFTALIGN, TPM_TOPALIGN, TPM_VERTICAL, WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED,
+    WM_CHAR, WM_CLOSE, WM_COMMAND,
     WM_CTLCOLOREDIT, WM_DPICHANGED, WM_DRAWITEM, WM_ERASEBKGND, WM_GETICON, WM_KEYDOWN,
     WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MEASUREITEM, WM_MENUCHAR,
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCDESTROY, WM_PAINT, WM_RBUTTONDOWN,
@@ -53,6 +62,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 
+use crate::ai_notice;
 use crate::anim::{self, Anims, FAST_MS, FRAME_MS, MOVE_MS};
 use crate::app;
 use crate::config::{self, is_hex, Consent, Paths, Settings, Startup, THEMES};
@@ -273,6 +283,12 @@ enum RowId {
     NotifyFirst,
     NotifySecond,
     NotifyPace,
+    AiClaude,
+    AiAntigravity,
+    AiOther,
+    AiAdvice,
+    AiDirect,
+    AiChange,
     CheckUpdates,
     Hotkey(usize),
     Usage,
@@ -291,7 +307,7 @@ struct RowSpec {
     line: bool,
 }
 
-const ALL_ROWS: [RowSpec; 33] = [
+const ALL_ROWS: [RowSpec; 39] = [
     // Apariencia
     RowSpec {
         id: RowId::Style,
@@ -518,6 +534,84 @@ const ALL_ROWS: [RowSpec; 33] = [
         keywords: (
             "ritmo velocidad notificacion agotar",
             "pace rate speed notification run out",
+        ),
+        line: false,
+    },
+    RowSpec {
+        id: RowId::AiClaude,
+        title: tx("Avisar a Claude Code", "Tell Claude Code"),
+        desc: tx(
+            "Cuando trabajas ahí: al empezar una conversación le dice cuánto queda de cada límite, y él te lo cuenta. Agrega dos avisos automáticos (hooks) a su configuración.",
+            "When you work there: at the start of a conversation, tells it how much of each limit is left, and it tells you. Adds two automatic hooks to its settings.",
+        ),
+        keywords: (
+            "claude hook cuota aviso ia",
+            "claude hook quota notice ai",
+        ),
+        line: true,
+    },
+    RowSpec {
+        id: RowId::AiAntigravity,
+        title: tx("Avisar a Antigravity", "Tell Antigravity"),
+        desc: tx(
+            "Cuando trabajas ahí. No llega a las conversaciones que corren en la nube.",
+            "When you work there. Does not reach conversations running in the cloud.",
+        ),
+        keywords: (
+            "gemini antigravity hook cuota aviso ia",
+            "gemini antigravity hook quota notice ai",
+        ),
+        line: true,
+    },
+    RowSpec {
+        id: RowId::AiOther,
+        title: tx("Avisar a otra IA o editor", "Tell another AI or editor"),
+        desc: tx(
+            "Para Cursor, Codex, Copilot y otros. Mantiene un archivo con tus cuotas y copia la instrucción que pegas en sus reglas.",
+            "For Cursor, Codex, Copilot, and others. Keeps a file with your quotas and copies the instruction you paste into their rules.",
+        ),
+        keywords: (
+            "cursor codex copilot windsurf vscode editor ide reglas",
+            "cursor codex copilot windsurf vscode editor ide rules",
+        ),
+        line: true,
+    },
+    RowSpec {
+        id: RowId::AiAdvice,
+        title: tx("Recomendar qué IA usar", "Recommend which AI to use"),
+        desc: tx(
+            "Compara lo que queda de la semana en cada una para que se gasten parejas. La IA te pregunta antes de pasar una tarea, salvo que actives «Pasar el trabajo sin preguntar».",
+            "Compares what is left of the week in each one so they are used evenly. The AI asks before handing off a task, unless you turn on “Hand off work without asking”.",
+        ),
+        keywords: (
+            "claude gemini recomendar cuota consejo ia",
+            "claude gemini recommend quota advice ai",
+        ),
+        line: true,
+    },
+    RowSpec {
+        id: RowId::AiDirect,
+        title: tx("Pasar el trabajo sin preguntar", "Hand off work without asking"),
+        desc: tx(
+            "Si conviene la otra IA, la que estés usando te avisa en una línea y le manda las tareas grandes: una dirige y la otra ejecuta. El código de trabajo o de un cliente siempre se pregunta. Necesita «Recomendar qué IA usar».",
+            "If the other AI is better, the one you are using tells you in one line and sends big tasks over: one directs and the other executes. Work or client code always asks first. Requires “Recommend which AI to use”.",
+        ),
+        keywords: (
+            "claude gemini agy delegar automatico permiso",
+            "claude gemini agy delegate automatic permission",
+        ),
+        line: true,
+    },
+    RowSpec {
+        id: RowId::AiChange,
+        title: tx("Avisar otra vez si cambia", "Alert again if it changes"),
+        desc: tx(
+            "Repite el aviso a media conversación cuando cambia la recomendación.",
+            "Repeats the notice mid-conversation when the recommendation changes.",
+        ),
+        keywords: (
+            "claude gemini cuota cambio aviso ia",
+            "claude gemini quota change notice ai",
         ),
         line: false,
     },
@@ -750,6 +844,12 @@ enum Action {
     ToggleNotify(bool),
     ChangeNotifyAt(usize, u8),
     ToggleNotifyPace(bool),
+    ToggleAiClaude(bool),
+    ToggleAiAntigravity(bool),
+    ToggleAiOther(bool),
+    ToggleAiAdvice(bool),
+    ToggleAiDirect(bool),
+    ToggleAiChange(bool),
     ToggleCheckUpdates(bool),
     OpenReleases,
     CheckNow,
@@ -1136,6 +1236,12 @@ fn row_ctrl_size(
         | RowId::Startup
         | RowId::Notify
         | RowId::NotifyPace
+        | RowId::AiClaude
+        | RowId::AiAntigravity
+        | RowId::AiOther
+        | RowId::AiAdvice
+        | RowId::AiDirect
+        | RowId::AiChange
         | RowId::CheckUpdates
         | RowId::Usage
         | RowId::Account
@@ -1701,6 +1807,13 @@ fn compute_layout_in(
                 push_row(&mut protos, RowId::NotifyFirst);
                 push_row(&mut protos, RowId::NotifySecond);
                 push_row(&mut protos, RowId::NotifyPace);
+                push_group(&mut protos, lang::t("Avisar a las IA", "Tell your AIs"));
+                push_row(&mut protos, RowId::AiClaude);
+                push_row(&mut protos, RowId::AiAntigravity);
+                push_row(&mut protos, RowId::AiOther);
+                push_row(&mut protos, RowId::AiAdvice);
+                push_row(&mut protos, RowId::AiDirect);
+                push_row(&mut protos, RowId::AiChange);
                 push_group(&mut protos, lang::t("Versiones", "Versions"));
                 push_row(&mut protos, RowId::CheckUpdates);
             }
@@ -1812,6 +1925,12 @@ fn compute_layout_in(
                             | RowId::Startup
                             | RowId::Notify
                             | RowId::NotifyPace
+                            | RowId::AiClaude
+                            | RowId::AiAntigravity
+                            | RowId::AiOther
+                            | RowId::AiAdvice
+                            | RowId::AiDirect
+                            | RowId::AiChange
                             | RowId::CheckUpdates
                             | RowId::Account
                             | RowId::Plan
@@ -2061,6 +2180,8 @@ struct PaintArgs<'a> {
     consent: &'a Consent,
     usage: Option<&'a Usage>,
     startup: bool,
+    ai_claude: bool,
+    ai_antigravity: bool,
     edit_key_idx: usize,
     hsv: (f64, f64, f64),
     wheel_bmp: &'a Bitmap,
@@ -2493,6 +2614,12 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
                     | RowId::Startup
                     | RowId::Notify
                     | RowId::NotifyPace
+                    | RowId::AiClaude
+                    | RowId::AiAntigravity
+                    | RowId::AiOther
+                    | RowId::AiAdvice
+                    | RowId::AiDirect
+                    | RowId::AiChange
                     | RowId::CheckUpdates
                     | RowId::Account
                     | RowId::Plan
@@ -2509,6 +2636,12 @@ fn paint_all(c: &mut Canvas<'_>, a: &PaintArgs<'_>, an: &mut Anims<AnimKey>) {
                             RowId::Startup => a.startup,
                             RowId::Notify => a.settings.notify,
                             RowId::NotifyPace => a.settings.notify_pace,
+                            RowId::AiClaude => a.ai_claude,
+                            RowId::AiAntigravity => a.ai_antigravity,
+                            RowId::AiOther => a.consent.share_file,
+                            RowId::AiAdvice => a.settings.ai_advice,
+                            RowId::AiDirect => a.consent.handoff,
+                            RowId::AiChange => a.settings.ai_change,
                             RowId::CheckUpdates => a.settings.check_updates,
                             RowId::Account => a.consent.account,
                             RowId::Plan => a.consent.plan,
@@ -3920,6 +4053,8 @@ struct SettingsWin {
     last_hex: Option<String>,
     last_hex_text: String,
     startup: bool,
+    ai_claude: bool,
+    ai_antigravity: bool,
     scroll_y: f32,
     hover: Option<HitTarget>,
     focus: Option<FocusId>,
@@ -3977,6 +4112,7 @@ impl SettingsWin {
                 &footer,
             )
         };
+        let paths = Paths::resolve();
         Self {
             hwnd,
             search_hwnd,
@@ -3989,6 +4125,8 @@ impl SettingsWin {
             last_hex: Some(cur_hex.clone()),
             last_hex_text: cur_hex,
             startup: Startup::is_enabled(),
+            ai_claude: ai_notice::is_enabled(&paths, ai_notice::Host::Claude),
+            ai_antigravity: ai_notice::is_enabled(&paths, ai_notice::Host::Antigravity),
             scroll_y: 0.0,
             hover: None,
             focus: None,
@@ -4104,6 +4242,8 @@ impl SettingsWin {
             consent,
             usage: usage.as_ref(),
             startup: self.startup,
+            ai_claude: self.ai_claude,
+            ai_antigravity: self.ai_antigravity,
             edit_key_idx: self.edit_key_idx,
             hsv: self.hsv,
             wheel_bmp: &self.wheel_cache,
@@ -4476,6 +4616,18 @@ fn render_page_full(
     usage: Option<&Usage>,
     footer: &Footer,
 ) -> Bitmap {
+    render_page_scrolled(page, scale, settings, consent, usage, footer, 0.0)
+}
+
+fn render_page_scrolled(
+    page: usize,
+    scale: f32,
+    settings: &Settings,
+    consent: &Consent,
+    usage: Option<&Usage>,
+    footer: &Footer,
+    scroll_y: f32,
+) -> Bitmap {
     let k = if scale.is_finite() {
         scale.clamp(0.5, 4.0)
     } else {
@@ -4502,7 +4654,7 @@ fn render_page_full(
             "",
             settings,
             usage,
-            0.0,
+            scroll_y,
             footer,
         );
         let args = PaintArgs {
@@ -4516,6 +4668,8 @@ fn render_page_full(
             consent,
             usage,
             startup,
+            ai_claude: false,
+            ai_antigravity: false,
             edit_key_idx,
             hsv,
             wheel_bmp: &wheel_bmp,
@@ -4694,6 +4848,46 @@ fn run_action(hwnd: HWND, action: Action) {
         Action::ToggleNotifyPace(v) => {
             app::change(|s| s.notify_pace = v);
         }
+        Action::ToggleAiClaude(v) => toggle_ai_host(hwnd, ai_notice::Host::Claude, v),
+        Action::ToggleAiAntigravity(v) => toggle_ai_host(hwnd, ai_notice::Host::Antigravity, v),
+        Action::ToggleAiOther(v) => {
+            let paths = Paths::resolve();
+            if v {
+                let pal = Palette::from_settings(&app::settings());
+                let file = ai_notice::shared_file(&paths);
+                if !dialog::ask(hwnd, &dialog::ai_other(&file), pal) {
+                    invalidate(hwnd);
+                    return;
+                }
+            }
+            let mut c = app::consent();
+            c.share_file = v;
+            app::set_consent(c);
+            if v && !copy_to_clipboard(hwnd, &ai_notice::shared_rule(&paths, lang::current())) {
+                let pal = Palette::from_settings(&app::settings());
+                dialog::ask(hwnd, &dialog::ai_copy_failed(), pal);
+            }
+            invalidate(hwnd);
+        }
+        Action::ToggleAiAdvice(v) => {
+            app::change(|s| s.ai_advice = v);
+        }
+        Action::ToggleAiDirect(v) => {
+            if v {
+                let pal = Palette::from_settings(&app::settings());
+                if !dialog::ask(hwnd, &dialog::ai_handoff(), pal) {
+                    invalidate(hwnd);
+                    return;
+                }
+            }
+            let mut c = app::consent();
+            c.handoff = v;
+            app::set_consent(c);
+            invalidate(hwnd);
+        }
+        Action::ToggleAiChange(v) => {
+            app::change(|s| s.ai_change = v);
+        }
         Action::ToggleCheckUpdates(v) => {
             app::change(|s| s.check_updates = v);
             if v {
@@ -4806,12 +5000,82 @@ fn run_action(hwnd: HWND, action: Action) {
                 w.scroll_y = 0.0;
                 if w.page == PAGE_WINDOW {
                     w.startup = Startup::is_enabled();
+                } else if w.page == PAGE_ALERTS {
+                    let paths = Paths::resolve();
+                    w.ai_claude = ai_notice::is_enabled(&paths, ai_notice::Host::Claude);
+                    w.ai_antigravity = ai_notice::is_enabled(&paths, ai_notice::Host::Antigravity);
                 }
                 w.relayout(&settings);
             });
             position_child_edits();
             invalidate(hwnd);
         }
+    }
+}
+
+fn toggle_ai_host(hwnd: HWND, host: ai_notice::Host, on: bool) {
+    let paths = Paths::resolve();
+    let pal = Palette::from_settings(&app::settings());
+    if on && !dialog::ask(hwnd, &dialog::ai_notice(&paths, host), pal) {
+        invalidate(hwnd);
+        return;
+    }
+    let res = if on {
+        std::env::current_exe().and_then(|exe| ai_notice::set_enabled(&paths, host, true, &exe))
+    } else {
+        ai_notice::set_enabled(&paths, host, false, std::path::Path::new(""))
+    };
+    if let Err(err) = res {
+        let file = ai_notice::config_file(&paths, host);
+        dialog::ask(hwnd, &dialog::ai_notice_failed(&file, &err), pal);
+    }
+    let claude = ai_notice::is_enabled(&paths, ai_notice::Host::Claude);
+    let antigravity = ai_notice::is_enabled(&paths, ai_notice::Host::Antigravity);
+    with_win(|w| {
+        w.ai_claude = claude;
+        w.ai_antigravity = antigravity;
+    });
+    invalidate(hwnd);
+}
+
+fn copy_to_clipboard(hwnd: HWND, text: &str) -> bool {
+    const CF_UNICODETEXT: u32 = 13;
+    let wide = wide_str(OsStr::new(text));
+    let bytes = wide.len() * size_of::<u16>();
+    unsafe {
+        // Reserva y rellena antes de abrir o vaciar el portapapeles para no dejarlo vacío si falla.
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if hmem.is_null() {
+            return false;
+        }
+        let dst = GlobalLock(hmem) as *mut u16;
+        if dst.is_null() {
+            GlobalFree(hmem);
+            return false;
+        }
+        ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
+        GlobalUnlock(hmem);
+
+        let mut opened = false;
+        for attempt in 0..5 {
+            if OpenClipboard(hwnd) != 0 {
+                opened = true;
+                break;
+            }
+            if attempt < 4 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+        if !opened {
+            GlobalFree(hmem);
+            return false;
+        }
+        let ok = EmptyClipboard() != 0 && !SetClipboardData(CF_UNICODETEXT, hmem).is_null();
+        if !ok {
+            GlobalFree(hmem);
+        }
+        CloseClipboard();
+        ok
     }
 }
 
@@ -5368,6 +5632,12 @@ fn activate_row_key(w: &SettingsWin, id: RowId, settings: &Settings, consent: &C
         RowId::Startup => Action::ToggleStartup(!w.startup),
         RowId::Notify => Action::ToggleNotify(!settings.notify),
         RowId::NotifyPace => Action::ToggleNotifyPace(!settings.notify_pace),
+        RowId::AiClaude => Action::ToggleAiClaude(!w.ai_claude),
+        RowId::AiAntigravity => Action::ToggleAiAntigravity(!w.ai_antigravity),
+        RowId::AiOther => Action::ToggleAiOther(!consent.share_file),
+        RowId::AiAdvice => Action::ToggleAiAdvice(!settings.ai_advice),
+        RowId::AiDirect => Action::ToggleAiDirect(!consent.handoff),
+        RowId::AiChange => Action::ToggleAiChange(!settings.ai_change),
         RowId::CheckUpdates => Action::ToggleCheckUpdates(!settings.check_updates),
         RowId::Hotkey(i) => Action::StartCapture(i),
         RowId::Account => Action::ToggleAccount(!consent.account),
@@ -6087,6 +6357,37 @@ unsafe extern "system" fn wnd_proc(
             } else {
                 0
             }
+        }
+        WM_ACTIVATE => {
+            if (wparam & 0xFFFF) as u32 != WA_INACTIVE {
+                let on_alerts = UI.with(|cell| {
+                    cell.borrow()
+                        .as_ref()
+                        .is_some_and(|w| w.page == PAGE_ALERTS)
+                });
+                if on_alerts {
+                    let paths = Paths::resolve();
+                    let claude = ai_notice::is_enabled(&paths, ai_notice::Host::Claude);
+                    let antigravity = ai_notice::is_enabled(&paths, ai_notice::Host::Antigravity);
+                    let changed = UI.with(|cell| {
+                        let mut borrow = cell.borrow_mut();
+                        let Some(w) = borrow.as_mut() else {
+                            return false;
+                        };
+                        if w.ai_claude != claude || w.ai_antigravity != antigravity {
+                            w.ai_claude = claude;
+                            w.ai_antigravity = antigravity;
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    if changed {
+                        invalidate(hwnd);
+                    }
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_KILLFOCUS => {
             end_capture(hwnd);
@@ -7352,6 +7653,8 @@ mod tests {
             plan: true,
             gemini: true,
             names: true,
+            handoff: false,
+            share_file: false,
         };
         let consent_off = Consent {
             usage: true,
@@ -7359,6 +7662,8 @@ mod tests {
             plan: true,
             gemini: true,
             names: false,
+            handoff: false,
+            share_file: false,
         };
         let names = [
             "uso",
@@ -7414,6 +7719,21 @@ mod tests {
         assert_eq!(bmp_avail.height(), 640);
         bmp_avail
             .save_png(&out_dir.join("4_avisos_disponible.png"))
+            .expect("guardar PNG");
+
+        let bmp_alerts_end = render_page_scrolled(
+            PAGE_ALERTS,
+            1.0,
+            &s,
+            &consent_on,
+            Some(&demo_on),
+            &Footer::Idle,
+            f32::MAX,
+        );
+        assert_eq!(bmp_alerts_end.width(), 920);
+        assert_eq!(bmp_alerts_end.height(), 640);
+        bmp_alerts_end
+            .save_png(&out_dir.join("4_avisos_final.png"))
             .expect("guardar PNG");
 
         let side_w = SIDE_W as i32;
@@ -7497,6 +7817,8 @@ mod tests {
                 consent: &consent,
                 usage: None,
                 startup: false,
+                ai_claude: false,
+                ai_antigravity: false,
                 edit_key_idx: 1,
                 hsv,
                 wheel_bmp: &wheel_bmp,
@@ -7529,6 +7851,8 @@ mod tests {
                     consent: &consent,
                     usage: None,
                     startup: false,
+                    ai_claude: false,
+                    ai_antigravity: false,
                     edit_key_idx: 1,
                     hsv,
                     wheel_bmp: &wheel_bmp,
@@ -7586,6 +7910,8 @@ mod tests {
                 consent: &consent,
                 usage: None,
                 startup: false,
+                ai_claude: false,
+                ai_antigravity: false,
                 edit_key_idx: 1,
                 hsv,
                 wheel_bmp: &wheel_bmp,
@@ -7618,6 +7944,8 @@ mod tests {
                     consent: &consent,
                     usage: None,
                     startup: false,
+                    ai_claude: false,
+                    ai_antigravity: false,
                     edit_key_idx: 1,
                     hsv,
                     wheel_bmp: &wheel_bmp,

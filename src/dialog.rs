@@ -35,6 +35,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_CAPTION, WS_EX_APPWINDOW, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU,
 };
 
+use crate::ai_notice::{self, Host};
 use crate::app;
 use crate::config::{Consent, Paths};
 use crate::gfx::{self, Align, Bitmap, Canvas, Color, Rect};
@@ -44,6 +45,7 @@ use crate::settings_ui::{
     Palette,
 };
 use crate::setup_ui::{button_width, draw_mark, draw_primary_button};
+use crate::tr;
 use crate::tray::APP_NAME;
 use crate::util::wide_str;
 
@@ -137,13 +139,23 @@ fn initial_focus(danger: bool) -> Btn {
 }
 
 /// Lógica pura de navegación por teclado y activación; ignora autorrepetición en Intro/Espacio/Esc.
-fn handle_key(vk: u16, repeat: bool, focus: &mut Btn, show_focus_ring: &mut bool) -> KeyEffect {
+fn handle_key(
+    vk: u16,
+    repeat: bool,
+    single: bool,
+    focus: &mut Btn,
+    show_focus_ring: &mut bool,
+) -> KeyEffect {
     match vk {
         VK_TAB | VK_LEFT | VK_RIGHT => {
-            *focus = match *focus {
-                Btn::Accept => Btn::Decline,
-                Btn::Decline => Btn::Accept,
-            };
+            if single {
+                *focus = Btn::Accept;
+            } else {
+                *focus = match *focus {
+                    Btn::Accept => Btn::Decline,
+                    Btn::Decline => Btn::Accept,
+                };
+            }
             *show_focus_ring = true;
             KeyEffect::Redraw
         }
@@ -232,10 +244,15 @@ pub(crate) fn layout(c: &Canvas<'_>, fonts: &Fonts, k: f32, ask: &Ask) -> Layout
     let btn_gap = px(8.0, k);
     let accept_w = button_width(c, ask.accept, fonts, true, k);
     let accept_rect = Rect::new(right_edge - accept_w, btn_y, accept_w, btn_h);
-    let decline_w = button_width(c, ask.decline, fonts, false, k);
-    let decline_rect = Rect::new(accept_rect.x - btn_gap - decline_w, btn_y, decline_w, btn_h);
-
-    let hits = vec![(Btn::Accept, accept_rect), (Btn::Decline, decline_rect)];
+    let mut hits = vec![(Btn::Accept, accept_rect)];
+    let decline_rect = if ask.decline.is_empty() {
+        Rect::new(accept_rect.x, btn_y, 0.0, btn_h)
+    } else {
+        let decline_w = button_width(c, ask.decline, fonts, false, k);
+        let r = Rect::new(accept_rect.x - btn_gap - decline_w, btn_y, decline_w, btn_h);
+        hits.push((Btn::Decline, r));
+        r
+    };
 
     Layout {
         width,
@@ -318,29 +335,31 @@ pub(crate) fn paint(
         1.0,
     );
 
-    draw_button(
-        c,
-        l.decline_rect,
-        ask.decline,
-        None,
-        &fonts.body,
-        &fonts.glyph,
-        palette,
-        k,
-        false,
-        false,
-        if hover == Some(Btn::Decline) {
-            1.0
-        } else {
-            0.0
-        },
-        if pressed == Some(Btn::Decline) {
-            1.0
-        } else {
-            0.0
-        },
-        focus == Some(Btn::Decline),
-    );
+    if !ask.decline.is_empty() {
+        draw_button(
+            c,
+            l.decline_rect,
+            ask.decline,
+            None,
+            &fonts.body,
+            &fonts.glyph,
+            palette,
+            k,
+            false,
+            false,
+            if hover == Some(Btn::Decline) {
+                1.0
+            } else {
+                0.0
+            },
+            if pressed == Some(Btn::Decline) {
+                1.0
+            } else {
+                0.0
+            },
+            focus == Some(Btn::Decline),
+        );
+    }
     draw_primary_button(
         c,
         l.accept_rect,
@@ -892,7 +911,8 @@ unsafe extern "system" fn dlg_wnd_proc(
             let repeat = ((lparam >> 30) & 1) != 0;
             let need_redraw = {
                 let st = &mut *raw;
-                match handle_key(vk, repeat, &mut st.focus, &mut st.show_focus_ring) {
+                let single = st.ask.decline.is_empty();
+                match handle_key(vk, repeat, single, &mut st.focus, &mut st.show_focus_ring) {
                     KeyEffect::Redraw => {
                         st.dirty = true;
                         true
@@ -1042,6 +1062,110 @@ pub(crate) fn unpin() -> Ask {
     }
 }
 
+pub(crate) fn ai_notice(paths: &Paths, host: Host) -> Ask {
+    let title = match host {
+        Host::Claude => lang::t("Avisar a Claude Code", "Tell Claude Code"),
+        Host::Antigravity => lang::t("Avisar a Antigravity", "Tell Antigravity"),
+    };
+    let file = ai_notice::config_file(paths, host);
+    Ask {
+        title: title.to_string(),
+        optional: true,
+        body: tr!(
+            "Modifica {} (guarda antes una copia al lado).\nAl empezar una conversación, le pasa los porcentajes y fechas de renovación de tus límites de Claude y Gemini — ningún correo ni conversación. Esos porcentajes llegan a su servicio como parte de la conversación. Al apagarlo aquí o desinstalar el programa, se quita.",
+            "Edits {} (saves a backup copy next to it first).\nAt the start of a conversation, it passes the percentages and reset times of your Claude and Gemini limits — no email or conversation content. Those percentages reach its service as part of the conversation. Turning it off here or uninstalling removes it.",
+            file.display()
+        ),
+        accept: lang::t("Permitir", "Allow"),
+        decline: lang::t("Ahora no", "Not now"),
+        danger: false,
+    }
+}
+
+pub(crate) fn ai_handoff() -> Ask {
+    Ask {
+        title: lang::t("Pasar el trabajo sin preguntar", "Hand off work without asking")
+            .to_string(),
+        optional: true,
+        body: lang::t(
+            "Cuando a Claude o a Gemini le sobre cupo, la IA que estés usando le mandará las tareas grandes con su programa de consola (claude o agy), sin preguntarte cada vez. Te avisará en una línea antes de hacerlo. Tu IA puede pedirte permiso para ejecutar ese programa.\nEl código de esa tarea llega a Anthropic o a Google, y la IA que lo recibe podrá cambiar archivos y ejecutar comandos en ese proyecto. Si el código es de trabajo o de un cliente, te preguntará antes. Vale en todos tus proyectos, desde la próxima conversación.",
+            "When Claude or Gemini has spare quota, the AI you are using will send big tasks to it with its CLI (claude or agy), without asking each time. It will tell you in one line before doing so. Your AI may ask permission to run that program.\nThat task's code goes to Anthropic or Google, and the receiving AI can edit files and run commands in that project. If the code is for work or a client, it will ask first. Applies across all your projects, starting with the next conversation.",
+        )
+        .to_string(),
+        accept: lang::t("Permitir", "Allow"),
+        decline: lang::t("Ahora no", "Not now"),
+        danger: false,
+    }
+}
+
+pub(crate) fn ai_other(file: &std::path::Path) -> Ask {
+    Ask {
+        title: lang::t("Avisar a otra IA o editor", "Tell another AI or editor").to_string(),
+        optional: true,
+        body: tr!(
+            "Crea {} con los porcentajes y fechas de renovación de tus límites de Claude y Gemini — ningún correo ni conversación.\nAl permitirlo se copia al portapapeles una instrucción breve para pegarla en las reglas de tu IA o editor (por ejemplo AGENTS.md o User Rules de Cursor). Para copiarla otra vez, apaga y vuelve a encender esta opción. Al apagarlo o revocar permisos, el archivo se borra.",
+            "Creates {} with the percentages and reset times of your Claude and Gemini limits — no email or conversation content.\nAllowing copies a short instruction to the clipboard to paste into your AI or editor rules (for example AGENTS.md or Cursor User Rules). To copy it again, turn this option off and back on. Turning it off or revoking permissions deletes the file.",
+            file.display()
+        ),
+        accept: lang::t("Permitir", "Allow"),
+        decline: lang::t("Ahora no", "Not now"),
+        danger: false,
+    }
+}
+
+pub(crate) fn ai_copy_failed() -> Ask {
+    Ask {
+        title: lang::t(
+            "No se pudo copiar la instrucción",
+            "Could not copy the instruction",
+        )
+        .to_string(),
+        optional: false,
+        body: lang::t(
+            "No se pudo copiar la instrucción. Apaga y enciende esta opción para intentarlo otra vez.",
+            "Could not copy the instruction. Turn this option off and back on to try again.",
+        )
+        .to_string(),
+        accept: lang::t("Cerrar", "Close"),
+        decline: "",
+        danger: false,
+    }
+}
+
+pub(crate) fn ai_notice_failed(file: &std::path::Path, err: &std::io::Error) -> Ask {
+    let detail = match err.kind() {
+        std::io::ErrorKind::NotFound => lang::t(
+            "No se encontró esa IA en este PC.",
+            "That AI was not found on this PC.",
+        )
+        .to_string(),
+        std::io::ErrorKind::InvalidData => lang::t(
+            "El archivo no es JSON válido o tiene un formato inesperado.",
+            "The file is not valid JSON or has an unexpected format.",
+        )
+        .to_string(),
+        std::io::ErrorKind::InvalidInput => lang::t(
+            "Instala AI Quota Bar para usar esta opción: esta copia tiene otro nombre.",
+            "Install AI Quota Bar to use this option: this copy has a different name.",
+        )
+        .to_string(),
+        _ => err.to_string(),
+    };
+    Ask {
+        title: lang::t("No se pudo cambiar el ajuste", "Could not change setting").to_string(),
+        optional: false,
+        body: tr!(
+            "No se pudo cambiar {}. No se modificó nada.\n{}",
+            "Could not update {}. Nothing was changed.\n{}",
+            file.display(),
+            detail
+        ),
+        accept: lang::t("Cerrar", "Close"),
+        decline: "",
+        danger: false,
+    }
+}
+
 pub(crate) fn update_failed(err: crate::version::UpdateError) -> Ask {
     let body = match err {
         crate::version::UpdateError::Download => lang::t(
@@ -1099,6 +1223,25 @@ mod tests {
             ("plan", plan(paths)),
             ("gemini", gemini(paths)),
             ("nombres", names()),
+            ("ia_claude", ai_notice(paths, Host::Claude)),
+            ("ia_antigravity", ai_notice(paths, Host::Antigravity)),
+            ("ia_otra", ai_other(&ai_notice::shared_file(paths))),
+            ("ia_copiar_error", ai_copy_failed()),
+            ("ia_delegar", ai_handoff()),
+            (
+                "ia_error",
+                ai_notice_failed(
+                    &ai_notice::config_file(paths, Host::Claude),
+                    &std::io::Error::new(std::io::ErrorKind::InvalidData, "bad json"),
+                ),
+            ),
+            (
+                "ia_error_nombre",
+                ai_notice_failed(
+                    &ai_notice::config_file(paths, Host::Claude),
+                    &std::io::Error::new(std::io::ErrorKind::InvalidInput, "bad name"),
+                ),
+            ),
             ("revocar", revoke()),
             ("fijado", unpin()),
             (
@@ -1134,6 +1277,9 @@ mod tests {
             ("accept", l.accept_rect, ask.accept, true),
             ("decline", l.decline_rect, ask.decline, false),
         ] {
+            if !primary && ask.decline.is_empty() {
+                continue;
+            }
             assert!(
                 r.x >= content_x - 0.5 && r.right() <= content_right + 0.5,
                 "{tag} (k={k}): botón {name} fuera del ancho ({:?})",
@@ -1157,12 +1303,14 @@ mod tests {
                 lbl
             );
         }
-        assert!(
-            l.decline_rect.right() <= l.accept_rect.x + 0.5,
-            "{tag} (k={k}): botones solapados: {:?} y {:?}",
-            l.decline_rect,
-            l.accept_rect
-        );
+        if !ask.decline.is_empty() {
+            assert!(
+                l.decline_rect.right() <= l.accept_rect.x + 0.5,
+                "{tag} (k={k}): botones solapados: {:?} y {:?}",
+                l.decline_rect,
+                l.accept_rect
+            );
+        }
         if let Some(opt_r) = l.optional_rect {
             assert!(
                 l.title_rect.right() <= opt_r.x + 0.5,
@@ -1205,57 +1353,60 @@ mod tests {
         let mut focus = initial_focus(false);
         let mut ring = false;
         assert_eq!(
-            handle_key(b'A' as u16, false, &mut focus, &mut ring),
+            handle_key(b'A' as u16, false, false, &mut focus, &mut ring),
             KeyEffect::None
         );
         assert_eq!((focus, ring), (Btn::Accept, false));
 
         // Autorrepetición en Intro/Espacio/Esc se ignora.
         for vk in [VK_RETURN, VK_SPACE, VK_ESCAPE] {
-            assert_eq!(handle_key(vk, true, &mut focus, &mut ring), KeyEffect::None);
+            assert_eq!(
+                handle_key(vk, true, false, &mut focus, &mut ring),
+                KeyEffect::None
+            );
         }
         assert_eq!((focus, ring), (Btn::Accept, false));
 
         // Tab y flechas alternan el foco y muestran el anillo.
         assert_eq!(
-            handle_key(VK_TAB, false, &mut focus, &mut ring),
+            handle_key(VK_TAB, false, false, &mut focus, &mut ring),
             KeyEffect::Redraw
         );
         assert_eq!((focus, ring), (Btn::Decline, true));
         assert_eq!(
-            handle_key(VK_RIGHT, false, &mut focus, &mut ring),
+            handle_key(VK_RIGHT, false, false, &mut focus, &mut ring),
             KeyEffect::Redraw
         );
         assert_eq!((focus, ring), (Btn::Accept, true));
         assert_eq!(
-            handle_key(VK_LEFT, false, &mut focus, &mut ring),
+            handle_key(VK_LEFT, false, false, &mut focus, &mut ring),
             KeyEffect::Redraw
         );
         assert_eq!((focus, ring), (Btn::Decline, true));
 
         // Intro/Espacio activan el botón con foco; Esc siempre rechaza.
         assert_eq!(
-            handle_key(VK_RETURN, false, &mut focus, &mut ring),
+            handle_key(VK_RETURN, false, false, &mut focus, &mut ring),
             KeyEffect::Finish(false)
         );
         assert_eq!(
-            handle_key(VK_SPACE, false, &mut focus, &mut ring),
+            handle_key(VK_SPACE, false, false, &mut focus, &mut ring),
             KeyEffect::Finish(false)
         );
         assert_eq!(
-            handle_key(VK_TAB, false, &mut focus, &mut ring),
+            handle_key(VK_TAB, false, false, &mut focus, &mut ring),
             KeyEffect::Redraw
         );
         assert_eq!(
-            handle_key(VK_RETURN, false, &mut focus, &mut ring),
+            handle_key(VK_RETURN, false, false, &mut focus, &mut ring),
             KeyEffect::Finish(true)
         );
         assert_eq!(
-            handle_key(VK_SPACE, false, &mut focus, &mut ring),
+            handle_key(VK_SPACE, false, false, &mut focus, &mut ring),
             KeyEffect::Finish(true)
         );
         assert_eq!(
-            handle_key(VK_ESCAPE, false, &mut focus, &mut ring),
+            handle_key(VK_ESCAPE, false, false, &mut focus, &mut ring),
             KeyEffect::Finish(false)
         );
 
@@ -1263,7 +1414,7 @@ mod tests {
         let mut danger_focus = initial_focus(true);
         let mut danger_ring = false;
         assert_eq!(
-            handle_key(VK_RETURN, false, &mut danger_focus, &mut danger_ring),
+            handle_key(VK_RETURN, false, false, &mut danger_focus, &mut danger_ring),
             KeyEffect::Finish(false)
         );
     }

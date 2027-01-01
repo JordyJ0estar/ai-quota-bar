@@ -272,6 +272,7 @@ pub(crate) fn uninstall_for(
     progress(STEP_REMOVING, 0.4);
     if targets.system {
         let _ = Startup::set_enabled_for(false, Path::new(""));
+        crate::ai_notice::remove_all(&Paths::resolve());
     }
     remove_all_shortcuts(targets);
 

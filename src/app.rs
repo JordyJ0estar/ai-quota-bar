@@ -62,24 +62,38 @@ pub fn consent() -> Consent {
 
 /// Aplica un cambio a los ajustes, actualiza la interfaz y programa el guardado diferido.
 pub fn change(f: impl FnOnce(&mut Settings)) {
-    let mut next = settings();
+    let prev = settings();
+    let mut next = prev.clone();
     f(&mut next);
+    let need_share = prev.ai_advice != next.ai_advice
+        || prev.language != next.language
+        || prev.show_claude != next.show_claude
+        || prev.show_gemini != next.show_gemini;
     STATE.with(|s| s.borrow_mut().settings = next);
     // Sin préstamo activo de STATE: las actualizaciones pueden despachar mensajes Win32.
     crate::widget::on_settings_changed();
     crate::settings_ui::sync();
+    if need_share && !is_bench() {
+        crate::ai_notice::sync_shared_if_enabled();
+    }
 }
 
 /// Guarda los nuevos permisos y pide al hilo de datos un refresco.
 pub fn set_consent(c: Consent) {
-    let bench = STATE.with(|s| {
+    let (bench, prev_share) = STATE.with(|s| {
         let mut st = s.borrow_mut();
+        let prev = st.consent.share_file;
         st.consent = c.clone();
-        st.bench
+        (st.bench, prev)
     });
     if !bench {
         let paths = Paths::resolve();
         let _ = c.save(&paths);
+        if c.share_file {
+            crate::ai_notice::sync_shared_file(&paths, &settings(), &c, crate::lang::current());
+        } else if prev_share {
+            crate::ai_notice::remove_shared_file(&paths);
+        }
     }
     crate::request_refresh(true);
 }
