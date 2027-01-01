@@ -201,6 +201,7 @@ const G_COLORES: &str = "\u{E790}";
 const G_VENTANA: &str = "\u{E8A7}";
 const G_AVISOS: &str = "\u{EA8F}";
 const G_ATAJOS: &str = "\u{E765}";
+const G_INTEGRACIONES: &str = "\u{E71B}";
 const G_PERMISOS: &str = "\u{EA18}";
 const G_FONT: &str = "\u{E8D2}";
 const G_RESET: &str = "\u{E72C}";
@@ -221,18 +222,20 @@ const PAGE_COLORS: usize = 2;
 const PAGE_WINDOW: usize = 3;
 const PAGE_ALERTS: usize = 4;
 const PAGE_HOTKEYS: usize = 5;
-const PAGE_PERMISSIONS: usize = 6;
+const PAGE_INTEGRATIONS: usize = 6;
+const PAGE_PERMISSIONS: usize = 7;
 
 const COLOR_KEYS: [&str; 3] = ["fg", "bg", "bar"];
 const STYLE_VALUES: [&str; 2] = ["moderno", "clasico"];
 const MODE_VALUES: [&str; 3] = ["auto", "claro", "oscuro"];
-const NAV_ITEMS: [(Txt, &str, usize); 7] = [
+const NAV_ITEMS: [(Txt, &str, usize); 8] = [
     (tx("Uso", "Usage"), G_USO, 0),
     (tx("Apariencia", "Appearance"), G_APARIENCIA, 1),
     (tx("Colores", "Colors"), G_COLORES, 1),
     (tx("Ventana", "Window"), G_VENTANA, 1),
     (tx("Avisos", "Alerts"), G_AVISOS, 1),
     (tx("Atajos", "Shortcuts"), G_ATAJOS, 1),
+    (tx("Integraciones", "Integrations"), G_INTEGRACIONES, 1),
     (tx("Permisos", "Permissions"), G_PERMISOS, 2),
 ];
 pub const PAGES: usize = NAV_ITEMS.len();
@@ -1428,8 +1431,8 @@ fn compute_layout_in(
     lo.hits.push((search_box, HitTarget::SearchBox));
     lo.tab_order.push((FocusId::Search, None));
 
-    let row_h = px(36.0, k);
-    let row_pitch = px(40.0, k);
+    let row_h = px(34.0, k);
+    let row_pitch = px(36.0, k);
     let mut sy = px(76.0, k);
     let mut last_group: Option<usize> = None;
     for (i, &(_, _, grp)) in NAV_ITEMS.iter().enumerate() {
@@ -1807,13 +1810,6 @@ fn compute_layout_in(
                 push_row(&mut protos, RowId::NotifyFirst);
                 push_row(&mut protos, RowId::NotifySecond);
                 push_row(&mut protos, RowId::NotifyPace);
-                push_group(&mut protos, lang::t("Avisar a las IA", "Tell your AIs"));
-                push_row(&mut protos, RowId::AiClaude);
-                push_row(&mut protos, RowId::AiAntigravity);
-                push_row(&mut protos, RowId::AiOther);
-                push_row(&mut protos, RowId::AiAdvice);
-                push_row(&mut protos, RowId::AiDirect);
-                push_row(&mut protos, RowId::AiChange);
                 push_group(&mut protos, lang::t("Versiones", "Versions"));
                 push_row(&mut protos, RowId::CheckUpdates);
             }
@@ -1821,6 +1817,15 @@ fn compute_layout_in(
                 for i in 0..hotkeys::COUNT {
                     push_row(&mut protos, RowId::Hotkey(i));
                 }
+            }
+            PAGE_INTEGRATIONS => {
+                push_group(&mut protos, lang::t("Avisar a las IA", "Tell your AIs"));
+                push_row(&mut protos, RowId::AiClaude);
+                push_row(&mut protos, RowId::AiAntigravity);
+                push_row(&mut protos, RowId::AiOther);
+                push_row(&mut protos, RowId::AiAdvice);
+                push_row(&mut protos, RowId::AiDirect);
+                push_row(&mut protos, RowId::AiChange);
             }
             _ => {
                 push_row(&mut protos, RowId::Usage);
@@ -5000,7 +5005,7 @@ fn run_action(hwnd: HWND, action: Action) {
                 w.scroll_y = 0.0;
                 if w.page == PAGE_WINDOW {
                     w.startup = Startup::is_enabled();
-                } else if w.page == PAGE_ALERTS {
+                } else if w.page == PAGE_INTEGRATIONS {
                     let paths = Paths::resolve();
                     w.ai_claude = ai_notice::is_enabled(&paths, ai_notice::Host::Claude);
                     w.ai_antigravity = ai_notice::is_enabled(&paths, ai_notice::Host::Antigravity);
@@ -6360,12 +6365,12 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_ACTIVATE => {
             if (wparam & 0xFFFF) as u32 != WA_INACTIVE {
-                let on_alerts = UI.with(|cell| {
+                let on_integrations = UI.with(|cell| {
                     cell.borrow()
                         .as_ref()
-                        .is_some_and(|w| w.page == PAGE_ALERTS)
+                        .is_some_and(|w| w.page == PAGE_INTEGRATIONS)
                 });
-                if on_alerts {
+                if on_integrations {
                     let paths = Paths::resolve();
                     let claude = ai_notice::is_enabled(&paths, ai_notice::Host::Claude);
                     let antigravity = ai_notice::is_enabled(&paths, ai_notice::Host::Antigravity);
@@ -7620,6 +7625,175 @@ mod tests {
     }
 
     #[test]
+    fn integrations_page_has_ai_rows_and_alerts_keeps_versions_across_pages_langs_and_scales() {
+        let _token = gfx::Token::start().expect("GDI+ debe iniciar");
+        let settings = Settings::default();
+        let fonts = Fonts::new(1.0, &settings.font);
+        let mut scratch = Bitmap::new(920, 640);
+        let canvas = scratch.canvas();
+
+        assert_eq!(PAGES, 8);
+        assert_eq!(PAGE_INTEGRATIONS, 6);
+        assert_eq!(PAGE_PERMISSIONS, 7);
+
+        let ai_rows = [
+            RowId::AiClaude,
+            RowId::AiAntigravity,
+            RowId::AiOther,
+            RowId::AiAdvice,
+            RowId::AiDirect,
+            RowId::AiChange,
+        ];
+
+        let lo_int = compute_layout(
+            &canvas,
+            &fonts,
+            1.0,
+            920.0,
+            640.0,
+            PAGE_INTEGRATIONS,
+            "",
+            &settings,
+            None,
+            0.0,
+            &Footer::Idle,
+        );
+        let int_rows: Vec<RowId> = lo_int
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Row { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(int_rows, ai_rows);
+        assert!(lo_int.blocks.iter().any(|b| matches!(
+            b,
+            Block::Text { kind: TextKind::Group, text, .. } if text == "Avisar a las IA"
+        )));
+        let int_tab_rows: Vec<RowId> = lo_int
+            .tab_order
+            .iter()
+            .filter_map(|(f, _)| match f {
+                FocusId::Row(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(int_tab_rows, ai_rows);
+        for p in 0..PAGES {
+            assert!(lo_int.tab_order.iter().any(|(f, _)| *f == FocusId::Nav(p)));
+        }
+
+        let lo_alerts = compute_layout(
+            &canvas,
+            &fonts,
+            1.0,
+            920.0,
+            640.0,
+            PAGE_ALERTS,
+            "",
+            &settings,
+            None,
+            0.0,
+            &Footer::Idle,
+        );
+        let alerts_rows: Vec<RowId> = lo_alerts
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Row { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            alerts_rows,
+            vec![
+                RowId::Notify,
+                RowId::NotifyFirst,
+                RowId::NotifySecond,
+                RowId::NotifyPace,
+                RowId::CheckUpdates,
+            ]
+        );
+        for id in ai_rows {
+            assert!(!alerts_rows.contains(&id), "Avisos no debe incluir {:?}", id);
+        }
+        assert!(lo_alerts.blocks.iter().any(|b| matches!(
+            b,
+            Block::Text { kind: TextKind::Group, text, .. } if text == "Versiones"
+        )));
+        assert!(!lo_alerts.blocks.iter().any(|b| matches!(
+            b,
+            Block::Text { kind: TextKind::Group, text, .. } if text == "Avisar a las IA"
+        )));
+
+        // Recorre todas las páginas (incluida Integraciones), los 9 idiomas y escalas 1.0 / 1.5.
+        let demo = usage::demo();
+        for info in &lang::LANGUAGES {
+            let ui_lang = info.lang;
+            for k in [1.0f32, 1.5f32] {
+                let w = px(BASE_W, k);
+                let h = px(BASE_H, k);
+                let fl_fonts = Fonts::for_lang(k, &settings.font, ui_lang);
+                let content_x = px(SIDE_W, k) + px(48.0, k);
+                let row_w = (w - px(SIDE_W, k) - px(96.0, k)).max(px(240.0, k));
+
+                for p in 0..PAGES {
+                    let lo = compute_layout_in(
+                        &canvas,
+                        &fl_fonts,
+                        k,
+                        w,
+                        h,
+                        p,
+                        "",
+                        &settings,
+                        Some(&demo),
+                        0.0,
+                        &Footer::Idle,
+                        ui_lang,
+                    );
+                    let mut prev_bottom = 0.0f32;
+                    for block in &lo.blocks {
+                        let r = match block {
+                            Block::Text { rect, .. }
+                            | Block::Row { rect, .. }
+                            | Block::ColorEditor { rect, .. }
+                            | Block::SwatchStrip { rect, .. }
+                            | Block::Usage { rect, .. } => *rect,
+                        };
+                        assert!(
+                            r.x >= content_x - 0.5 && r.right() <= content_x + row_w + 0.5,
+                            "{}/{k}/p{p}: bloque fuera de row_w: {:?}",
+                            info.code,
+                            r
+                        );
+                        assert!(
+                            r.y >= prev_bottom - 0.5,
+                            "{}/{k}/p{p}: solapamiento vertical ({} < {})",
+                            info.code,
+                            r.y,
+                            prev_bottom
+                        );
+                        prev_bottom = r.bottom();
+                    }
+                    if p == PAGE_INTEGRATIONS {
+                        let nav_r = lo.nav_rects[p];
+                        let nav_avail = (nav_r.w - px(48.0, k)).max(px(16.0, k));
+                        let label = lang::pick_for(ui_lang, NAV_ITEMS[p].0);
+                        assert_eq!(
+                            fit_ellipsis(&canvas, label, &fl_fonts.body, nav_avail),
+                            label,
+                            "{}/{k}: etiqueta de Integraciones recortada: {label:?}",
+                            info.code
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     #[ignore]
     fn capture_pages_to_png() {
         let _token = gfx::Token::start().expect("GDI+ debe iniciar");
@@ -7672,6 +7846,7 @@ mod tests {
             "ventana",
             "avisos",
             "atajos",
+            "integraciones",
             "permisos",
         ];
         for (i, name) in names.iter().enumerate() {

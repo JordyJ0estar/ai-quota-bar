@@ -1500,16 +1500,16 @@ fn disable_both_reply(paths: &Paths, lang: Lang) -> &'static str {
         lang::pick_for(
             lang,
             tx(
-                "El usuario pidió no ver más el aviso de cuotas y ya está apagado. Confírmaselo en una línea, dile que se enciende en AI Quota Bar › Ajustes › Avisos, y no vuelvas a mencionar las cuotas.",
-                "The user asked to stop seeing the quota notice and it is now off. Confirm it in one line, tell them it can be turned back on in AI Quota Bar › Settings › Alerts, and don't mention quotas again.",
+                "El usuario pidió no ver más el aviso de cuotas y ya está apagado. Confírmaselo en una línea, dile que se enciende en AI Quota Bar › Ajustes › Integraciones, y no vuelvas a mencionar las cuotas.",
+                "The user asked to stop seeing the quota notice and it is now off. Confirm it in one line, tell them it can be turned back on in AI Quota Bar › Settings › Integrations, and don't mention quotas again.",
             ),
         )
     } else {
         lang::pick_for(
             lang,
             tx(
-                "No se pudo apagar el aviso de cuotas. Dile al usuario que lo apague en AI Quota Bar › Ajustes › Avisos.",
-                "Could not turn off the quota notice. Tell the user to turn it off in AI Quota Bar › Settings › Alerts.",
+                "No se pudo apagar el aviso de cuotas. Dile al usuario que lo apague en AI Quota Bar › Ajustes › Integraciones.",
+                "Could not turn off the quota notice. Tell the user to turn it off in AI Quota Bar › Settings › Integrations.",
             ),
         )
     }
