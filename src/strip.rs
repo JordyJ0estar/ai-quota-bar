@@ -882,7 +882,7 @@ fn layout_and_draw(
         };
         name_w = name_w.max(nw);
         if !r.time.is_empty() {
-            time_w = time_w.max(mc.measure(&r.time, &f).0);
+            time_w = time_w.max(mc.measure(&r.time, &fb).0);
         }
         max_cells = max_cells.max(r.cells.len());
     }
@@ -1062,8 +1062,8 @@ fn layout_and_draw(
                 x += name_gap;
                 c.text(
                     &r.time,
-                    &f,
-                    dim,
+                    &fb,
+                    fg,
                     Rect::new(x, y, time_w, row_h),
                     Align::Near,
                     Align::Center,
