@@ -61,8 +61,7 @@ pub fn evaluate(
         if let Some(&s) = seen.get(q.id) {
             let ended = match q.reset_at {
                 Some(r) if r.abs_diff(s.reset) < SAME_WINDOW_MS as u64 => false,
-                Some(_) => now >= s.reset || q.pct < s.level as f64,
-                None => now >= s.reset,
+                _ => now >= s.reset || q.pct < s.level as f64,
             };
             if ended {
                 seen.remove(q.id);
@@ -354,7 +353,20 @@ mod tests {
             evaluate(&mut seen2, &[q_none.clone()], |_| true, [80, 95], after),
             vec!["Gemini · 5 horas: cupo renovado"]
         );
-        assert!(evaluate(&mut seen2, &[q_none], |_| true, [80, 95], after + 60_000).is_empty());
+        assert!(evaluate(&mut seen2, &[q_none.clone()], |_| true, [80, 95], after + 60_000).is_empty());
+
+        // Renovación antes de la hora, con la ventana nueva aún sin empezar: avisa de inmediato.
+        evaluate(
+            &mut seen2,
+            &[quota("gemini-5h", "Gemini · 5 horas", 90.0, Some(reset), "07:00")],
+            |_| true,
+            [80, 95],
+            now,
+        );
+        assert_eq!(
+            evaluate(&mut seen2, &[q_none], |_| true, [80, 95], now + 60_000),
+            vec!["Gemini · 5 horas: cupo renovado"]
+        );
     }
 
     #[test]

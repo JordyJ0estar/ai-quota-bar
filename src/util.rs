@@ -41,6 +41,28 @@ pub fn new_tokens(u: &[i64; 4]) -> i64 {
     u[0].saturating_add(u[1]).saturating_add(u[2])
 }
 
+/// Instante desde el que cuenta el porcentaje cuando el proveedor devuelve el cupo antes de tiempo: misma hora de
+/// reinicio, pero el uso cae a la mitad o menos. `prev` es (porcentaje, reinicio, instante ya guardado).
+// ponytail: subir de plan a mitad de ventana también baja el porcentaje y se toma como devolución; comparar el plan si llega a molestar.
+pub fn early_reset_since(
+    prev: (f64, Option<i64>, Option<i64>),
+    prev_at: i64,
+    pct: f64,
+    reset_at: Option<i64>,
+) -> Option<i64> {
+    const SAME_WINDOW_MS: u64 = 30 * 60_000;
+    const MIN_DROP: f64 = 3.0;
+    let (prev_pct, prev_reset, since) = prev;
+    if prev_reset?.abs_diff(reset_at?) >= SAME_WINDOW_MS {
+        return None;
+    }
+    if pct <= prev_pct / 2.0 && prev_pct - pct >= MIN_DROP {
+        Some(prev_at)
+    } else {
+        since
+    }
+}
+
 pub fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -562,6 +584,21 @@ pub fn readable_accent(accent: Color, bg: Color, toward: Color) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn early_reset_only_on_a_big_drop_in_the_same_window() {
+        let reset = Some(100 * 3_600_000);
+        // Caso real: Gemini pasó de 30 % a 0 % usado con la misma renovación.
+        assert_eq!(early_reset_since((30.0, reset, None), 5, 0.0, reset), Some(5));
+        // Las consultas siguientes lo conservan; otra devolución lo mueve.
+        assert_eq!(early_reset_since((0.0, reset, Some(5)), 9, 23.0, reset), Some(5));
+        assert_eq!(early_reset_since((23.0, reset, Some(5)), 9, 1.0, reset), Some(9));
+        // Bajas chicas o parciales no cuentan, y una ventana nueva lo borra.
+        assert_eq!(early_reset_since((2.0, reset, None), 5, 0.0, reset), None);
+        assert_eq!(early_reset_since((30.0, reset, None), 5, 25.0, reset), None);
+        assert_eq!(early_reset_since((30.0, reset, Some(5)), 9, 0.0, Some(200 * 3_600_000)), None);
+        assert_eq!(early_reset_since((30.0, reset, Some(5)), 9, 0.0, None), None);
+    }
 
     #[test]
     fn parse_iso_variants() {

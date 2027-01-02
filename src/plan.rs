@@ -27,7 +27,9 @@ use windows_sys::Win32::Networking::WinHttp::{
 use crate::config::Paths;
 use crate::lang;
 use crate::tr;
-use crate::util::{now_ms, parse_http_date_ms, wide_str, write_atomic};
+use crate::util::{
+    early_reset_since, now_ms, parse_http_date_ms, parse_iso_ms, wide_str, write_atomic,
+};
 
 const EVERY_MS: i64 = 3 * 60_000;
 const DAY_MS: i64 = 24 * 3_600_000;
@@ -330,6 +332,21 @@ fn localize_error(err: &str) -> String {
 pub struct PlanWindow {
     pub utilization: Option<f64>,
     pub resets_at: Option<String>,
+    /// Si Anthropic devolvió el cupo antes de tiempo, desde cuándo cuenta `utilization`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<i64>,
+}
+
+impl PlanWindow {
+    fn keep_since(&mut self, old: &PlanWindow, old_at: i64) {
+        let reset = |w: &PlanWindow| w.resets_at.as_deref().and_then(parse_iso_ms);
+        self.since = match (old.utilization, self.utilization) {
+            (Some(o), Some(n)) => {
+                early_reset_since((o, reset(old), old.since), old_at, n, reset(self))
+            }
+            _ => None,
+        };
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -579,7 +596,17 @@ impl Plan {
         if cancel() {
             return;
         }
-        if let Some(u) = new_usage {
+        if let Some(mut u) = new_usage {
+            if let Some(old) = self.usage.as_ref() {
+                for (new, old) in [
+                    (u.five_hour.as_mut(), old.five_hour.as_ref()),
+                    (u.seven_day.as_mut(), old.seven_day.as_ref()),
+                ] {
+                    if let (Some(n), Some(o)) = (new, old) {
+                        n.keep_since(o, self.fetched_at);
+                    }
+                }
+            }
             self.usage = Some(u);
             self.fetched_at = now;
         }
@@ -1229,6 +1256,25 @@ mod tests {
         assert_eq!(plan.needs_session(), None);
         assert_eq!(plan.last_err_kind(), QueryErrKind::RateLimited);
         assert!(!plan.can_fetch(now + 5_000, true, true));
+    }
+
+    #[test]
+    fn early_reset_is_remembered_across_queries() {
+        let win = |pct, reset: &str| PlanWindow {
+            utilization: Some(pct),
+            resets_at: Some(reset.to_string()),
+            since: None,
+        };
+        let old = win(60.0, "2027-01-07T20:00:00Z");
+        let mut reset = win(2.0, "2027-01-07T20:00:00.5Z");
+        reset.keep_since(&old, 1_000);
+        assert_eq!(reset.since, Some(1_000));
+        let mut later = win(9.0, "2027-01-07T20:00:00Z");
+        later.keep_since(&reset, 2_000);
+        assert_eq!(later.since, Some(1_000));
+        let mut next_week = win(1.0, "2027-01-14T20:00:00Z");
+        next_week.keep_since(&later, 3_000);
+        assert_eq!(next_week.since, None);
     }
 
     #[test]

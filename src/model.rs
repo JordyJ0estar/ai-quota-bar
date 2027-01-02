@@ -241,6 +241,11 @@ fn advance_window(
     (reset, estimated, idle)
 }
 
+/// Inicio de lo que mide el porcentaje: el de la ventana, o el de la devolución anticipada del cupo si la hubo.
+fn window_from(reset: i64, dur_ms: i64, since: Option<i64>) -> i64 {
+    (reset - dur_ms).max(since.unwrap_or(i64::MIN))
+}
+
 fn sum_in_range(recs: &[Rec], from: i64, to: i64) -> i64 {
     if from > to {
         return 0;
@@ -284,6 +289,23 @@ fn empty_gemini_strip() -> Strip {
             level: Level::None,
             pct: None,
         }],
+    }
+}
+
+/// Antigüedad del dato: minutos, horas desde 60 min y días desde 24 h.
+fn age_note(mins: i64) -> String {
+    match mins {
+        ..=59 => tr!("act. hace {} min", "updated {} min ago", mins),
+        60..=1439 => tr!("act. hace {} h", "updated {} h ago", mins / 60),
+        _ => tr!("act. hace {} d", "updated {} d ago", mins / 1440),
+    }
+}
+
+fn age_error_note(mins: i64, err: &str) -> String {
+    match mins {
+        ..=59 => tr!("de hace {} min · {}", "{} min ago · {}", mins, err),
+        60..=1439 => tr!("de hace {} h · {}", "{} h ago · {}", mins / 60, err),
+        _ => tr!("de hace {} d · {}", "{} d ago · {}", mins / 1440, err),
     }
 }
 
@@ -446,7 +468,7 @@ fn build_claude_row(
     let used = if idle {
         0
     } else {
-        sum_in_range(recs, reset - dur_ms, now)
+        sum_in_range(recs, window_from(reset, dur_ms, win.since), now)
     };
     let right = format_reset_right(reset - now, estimated, idle);
     let at = if idle { String::new() } else { clock_at(tz, reset, now) };
@@ -506,7 +528,7 @@ fn build_gemini_row(
             let at = clock_at(tz, r, now);
             match recs {
                 Some(list) => {
-                    let used = sum_in_range(list, r - dur_ms, now);
+                    let used = sum_in_range(list, window_from(r, dur_ms, eff.since), now);
                     (
                         right,
                         at,
@@ -708,10 +730,10 @@ fn build_from_state(
             Some(u) => {
                 let age = plan.age_minutes(now);
                 if let Some(ref err) = plan_err {
-                    claude_note = Some(tr!("de hace {} min · {}", "{} min ago · {}", age, err));
+                    claude_note = Some(age_error_note(age, err));
                     claude_warn = true;
                 } else if age >= 4 {
-                    claude_note = Some(tr!("act. hace {} min", "updated {} min ago", age));
+                    claude_note = Some(age_note(age));
                 }
                 if consent.account {
                     email = plan.email().map(|s| s.to_string());
@@ -860,10 +882,10 @@ fn build_from_state(
             Some(lim) => {
                 let age = gemini.age_minutes(now);
                 if let Some(ref err) = gemini_err {
-                    gemini_note = Some(tr!("de hace {} min · {}", "{} min ago · {}", age, err));
+                    gemini_note = Some(age_error_note(age, err));
                     gemini_warn = true;
                 } else if age >= 6 {
-                    gemini_note = Some(tr!("act. hace {} min", "updated {} min ago", age));
+                    gemini_note = Some(age_note(age));
                 }
 
                 if let Some(ref b) = lim.gemini_5h {
@@ -1206,6 +1228,7 @@ mod tests {
         let win = PlanWindow {
             utilization: Some(72.0),
             resets_at: Some("2026-12-20T10:00:00Z".to_string()),
+            since: None,
         };
         let recs = vec![Rec {
             t: t0 + 600_000,
@@ -1299,6 +1322,12 @@ mod tests {
         assert_eq!(format_reset_right(80 * 60_000, true, false), "~1h 20m");
         assert_eq!(format_reset_right(6 * DAY_MS + 17 * 3_600_000, false, false), "6 d");
         assert_eq!(format_reset_right(0, false, true), "sin uso");
+
+        assert_eq!(age_note(59), "act. hace 59 min");
+        assert_eq!(age_note(60), "act. hace 1 h");
+        assert_eq!(age_error_note(726, "x"), "de hace 12 h · x");
+        assert_eq!(age_error_note(1439, "x"), "de hace 23 h · x");
+        assert_eq!(age_error_note(1440, "x"), "de hace 1 d · x");
     }
 
     #[test]
@@ -1384,6 +1413,7 @@ mod tests {
         let win = PlanWindow {
             utilization: Some(50.0),
             resets_at: Some(crate::util::format_iso_utc(now + 3_600_000)),
+            since: None,
         };
         let row = build_claude_row("5 horas", "5h", &win, FIVE_H_MS, false, &recs, now, &tz)
             .unwrap();
@@ -1393,7 +1423,20 @@ mod tests {
         let g_bucket = GeminiBucket {
             used_pct: 50.0,
             reset_at: Some(now + 3_600_000),
+            since: None,
         };
+        let g_row = build_gemini_row("5 horas", "5h", &g_bucket, FIVE_H_MS, Some(&recs), now, &tz);
+        assert_eq!(g_row.left, "quedan ~1K");
+
+        // Cupo devuelto antes de tiempo: lo gastado antes no entra en la estimación.
+        let mut recs = recs;
+        recs.insert(0, Rec { t: now - 7_200_000, u: [9_000, 0, 0, 0], ..recs[0].clone() });
+        let since = Some(now - 3_600_000);
+        let win = PlanWindow { since, ..win };
+        let row = build_claude_row("5 horas", "5h", &win, FIVE_H_MS, false, &recs, now, &tz)
+            .unwrap();
+        assert_eq!(row.left, "quedan ~1K");
+        let g_bucket = GeminiBucket { since, ..g_bucket };
         let g_row = build_gemini_row("5 horas", "5h", &g_bucket, FIVE_H_MS, Some(&recs), now, &tz);
         assert_eq!(g_row.left, "quedan ~1K");
 

@@ -15,8 +15,9 @@ use serde::{Deserialize, Serialize};
 use crate::config::Paths;
 use crate::lang;
 use crate::usage;
-use crate::util::{now_ms, parse_iso_ms, write_atomic, Rec};
+use crate::util::{early_reset_since, now_ms, parse_iso_ms, write_atomic, Rec};
 
+const FIVE_HOURS_MS: i64 = 5 * 3_600_000;
 const EVERY_MS: i64 = 5 * 60_000;
 const FAIL_WAIT_MS: i64 = 10 * 60_000;
 const FRESH_COOLDOWN_MS: i64 = 30_000;
@@ -59,15 +60,32 @@ extern "C" {
 pub struct GeminiBucket {
     pub used_pct: f64,
     pub reset_at: Option<i64>,
+    /// Si Google devolvió el cupo antes de tiempo, desde cuándo cuenta `used_pct`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<i64>,
 }
 
 impl GeminiBucket {
+    /// Sin uso, `agy` informa un reinicio 5 h después de cada consulta, que se corre solo: la ventana parte
+    /// recién con el primer mensaje. Se guarda sin hora, igual que los grupos que llegan sin `reset_time`.
+    fn clear_unstarted(&mut self, now: i64) {
+        const SLACK_MS: i64 = 2 * 60_000;
+        if self.used_pct < 0.5
+            && self
+                .reset_at
+                .is_some_and(|r| (r - now - FIVE_HOURS_MS).abs() <= SLACK_MS)
+        {
+            self.reset_at = None;
+        }
+    }
+
     /// Si el reinicio cacheado ya pasó, la ventana cuenta como 0 % usada y sin hora de reinicio.
     pub fn effective(&self, now: i64) -> Self {
         if self.reset_at.is_some_and(|r| r <= now) {
             Self {
                 used_pct: 0.0,
                 reset_at: None,
+                since: None,
             }
         } else {
             self.clone()
@@ -218,7 +236,25 @@ impl Gemini {
         self.last_try = now;
 
         match run_agy_usage() {
-            Ok(limits) => {
+            Ok(mut limits) => {
+                if let Some(b) = limits.gemini_5h.as_mut() {
+                    b.clear_unstarted(now_ms());
+                }
+                if let Some(old) = self.limits.as_ref() {
+                    for (new, old) in [
+                        (limits.gemini_5h.as_mut(), old.gemini_5h.as_ref()),
+                        (limits.gemini_weekly.as_mut(), old.gemini_weekly.as_ref()),
+                    ] {
+                        if let (Some(n), Some(o)) = (new, old) {
+                            n.since = early_reset_since(
+                                (o.used_pct, o.reset_at, o.since),
+                                self.fetched_at,
+                                n.used_pct,
+                                n.reset_at,
+                            );
+                        }
+                    }
+                }
                 self.limits = Some(limits);
                 self.fetched_at = now;
                 self.error = None;
@@ -536,6 +572,7 @@ fn parse_agy_json(bytes: &[u8]) -> Option<GeminiLimits> {
             let bucket = GeminiBucket {
                 used_pct: ((1.0 - rem) * 100.0).clamp(0.0, 100.0),
                 reset_at,
+                since: None,
             };
             let id = b.id.as_deref().unwrap_or("");
             let win = b.window.as_deref().unwrap_or("");
@@ -1122,6 +1159,25 @@ mod tests {
         let mut no_usage = Vec::new();
         encode_msg(1, &ts, &mut no_usage);
         assert!(parse_step_metadata(&no_usage).is_none());
+    }
+
+    #[test]
+    fn unstarted_five_hour_window_has_no_reset() {
+        let now = 1_798_839_660_000;
+        let cleared = |used_pct: f64, left_ms: i64| {
+            let mut b = GeminiBucket {
+                used_pct,
+                reset_at: Some(now + left_ms),
+                since: None,
+            };
+            b.clear_unstarted(now);
+            b.reset_at.is_none()
+        };
+        assert!(cleared(0.0, FIVE_HOURS_MS));
+        assert!(cleared(0.0, FIVE_HOURS_MS - 20_000));
+        // Ya empezó: lleva uso, o le queda menos tiempo.
+        assert!(!cleared(3.0, FIVE_HOURS_MS));
+        assert!(!cleared(0.0, FIVE_HOURS_MS - 10 * 60_000));
     }
 
     #[test]
